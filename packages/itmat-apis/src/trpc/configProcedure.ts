@@ -32,6 +32,7 @@ const ZStudyConfig = ZBase.extend({
     defaultStudyProfile: z.string().nullable(),
     defaultMaximumFileSize: z.number(),
     defaultRepresentationForMissingValue: z.string(),
+    showDownloadButton: z.boolean().optional(),
     defaultFileBlocks: z.array(z.object({
         title: z.string(),
         fieldIds: z.array(z.string()),

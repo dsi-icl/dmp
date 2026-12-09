@@ -42,6 +42,7 @@ export const FileRepositoryTabContent: FunctionComponent<{ study: IStudy }> = ({
 
         return <div>{errorMessage}</div>;
     }
+    const studyConfig = getStudyConfig.data?.properties as IStudyConfig | undefined;
     return <div className={css['tab_page_wrapper']}>
         <List
             header={
@@ -60,13 +61,14 @@ export const FileRepositoryTabContent: FunctionComponent<{ study: IStudy }> = ({
             </List.Item>
         </List>
         {
-            (getStudyConfig.data ? (getStudyConfig.data.properties as IStudyConfig).defaultFileBlocks : []).map((block, index) => (
+            (studyConfig?.defaultFileBlocks ?? []).map((block, index) => (
                 <FileBlock
                     key={`Fileblock_${index}`}
                     user={whoAmI.data}
                     fields={getStudyFields.data ?? []}
                     study={study}
                     block={block}
+                    showDownloadButton={studyConfig?.showDownloadButton === true}
                 />
             ))
         }
@@ -286,7 +288,7 @@ export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IFi
     </div >);
 };
 
-export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IField[], study: IStudy, block: IStudyFileBlock }> = ({ user, fields, study, block }) => {
+export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IField[], study: IStudy, block: IStudyFileBlock, showDownloadButton: boolean }> = ({ user, fields, study, block, showDownloadButton }) => {
     const [isUploading, setIsUploading] = useState(false);
     const queryClient = useQueryClient();
     const [progress, setProgress] = useState(0);
@@ -327,7 +329,7 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
         return <div>An error occured.</div>;
     }
 
-    const columns = generateTableColumns(block, searchedKeyword);
+    const columns = generateTableColumns(block, searchedKeyword, showDownloadButton);
     if (user.type === enumUserTypes.ADMIN) {
         columns.push({
             title: '',
@@ -709,7 +711,7 @@ type CustomColumnType = {
     render?: (value, record) => React.ReactNode;
 };
 
-function generateTableColumns(block: IStudyFileBlock, searchedKeyword: string | undefined) {
+function generateTableColumns(block: IStudyFileBlock, searchedKeyword: string | undefined, showDownloadButton: boolean) {
     const columns: CustomColumnType[] = [{
         title: 'File Name',
         dataIndex: 'fileName',
@@ -788,19 +790,21 @@ function generateTableColumns(block: IStudyFileBlock, searchedKeyword: string | 
         // width: '8rem',
         key: 'delete'
     });
-    columns.push({
-        title: '',
-        dataIndex: 'download',
-        key: 'download',
-        render: (__unused__value, record) => {
-            return <Button
-                icon={<CloudDownloadOutlined />}
-                download={`${record.fileName}`}
-                href={`/file/${record.id}`}>
-                Download
-            </Button>;
-        }
-    });
+    if (showDownloadButton) {
+        columns.push({
+            title: '',
+            dataIndex: 'download',
+            key: 'download',
+            render: (__unused__value, record) => {
+                return <Button
+                    icon={<CloudDownloadOutlined />}
+                    download={`${record.fileName}`}
+                    href={`/file/${record.id}`}>
+                    Download
+                </Button>;
+            }
+        });
+    }
 
     return columns;
 }

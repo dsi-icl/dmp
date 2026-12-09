@@ -1,7 +1,7 @@
-import { enumConfigType, enumStudyBlockColumnValueType, IStudy } from '@itmat-broker/itmat-types';
+import { enumConfigType, enumStudyBlockColumnValueType, enumUserTypes, IStudy, IStudyConfig } from '@itmat-broker/itmat-types';
 import { FunctionComponent } from 'react';
 import css from './configContent.module.css';
-import { Button, Form, Input, List, message, Select, Table } from 'antd';
+import { Button, Form, Input, List, message, Select, Switch, Table } from 'antd';
 import { trpc } from '../../../../utils/trpc';
 import LoadSpinner from '../../../reusable/loadSpinner';
 import { MinusOutlined, PlusOutlined } from '@ant-design/icons';
@@ -9,14 +9,17 @@ import Column from 'antd/es/table/Column';
 
 export const ConfigTabContent: FunctionComponent<{ study: IStudy }> = ({ study }) => {
     const whoAmI = trpc.user.whoAmI.useQuery();
-    const getStudyConfig = trpc.config.getConfig.useQuery({
+    const configInput = {
         configType: enumConfigType.STUDYCONFIG,
         key: study.id,
         useDefault: true
-    });
+    };
+    const utils = trpc.useUtils();
+    const getStudyConfig = trpc.config.getConfig.useQuery(configInput);
     const getStudyFields = trpc.data.getStudyFields.useQuery({ studyId: study.id });
     const editConfig = trpc.config.editConfig.useMutation({
         onSuccess: () => {
+            void utils.config.getConfig.invalidate(configInput);
             void message.success('Config updated successfully.');
         },
         onError: (error) => {
@@ -34,6 +37,11 @@ export const ConfigTabContent: FunctionComponent<{ study: IStudy }> = ({ study }
         return <p>An error occured.</p>;
     }
 
+    if (whoAmI.data?.type !== enumUserTypes.ADMIN) {
+        return <p>Only admins can edit dataset configuration.</p>;
+    }
+
+    const studyConfig = getStudyConfig.data.properties as IStudyConfig;
     const secondLevelColumns = [{
         title: 'Title',
         dataIndex: 'title',
@@ -176,9 +184,12 @@ export const ConfigTabContent: FunctionComponent<{ study: IStudy }> = ({ study }
             >
                 <List.Item>
                     <Form
-                        initialValues={getStudyConfig.data.properties}
+                        initialValues={{ ...studyConfig, showDownloadButton: studyConfig.showDownloadButton === true }}
                         form={form}
                     >
+                        <Form.Item label='Show Download button' name='showDownloadButton' valuePropName='checked'>
+                            <Switch />
+                        </Form.Item>
                         <Form.Item
                             label='Default Maximum File Size'
                             name='defaultMaximumFileSize'
