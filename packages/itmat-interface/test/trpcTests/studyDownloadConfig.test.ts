@@ -37,7 +37,7 @@ describe('dataset download button configuration', () => {
         const properties = { ...legacy, showDownloadButton };
         await admin.editConfig({ configType: input.configType, key: input.key, properties });
         expect(updateOne).toHaveBeenCalledWith(
-            { type: input.configType, key: input.key, 'life.deletedTime': null },
+            { 'type': input.configType, 'key': input.key, 'life.deletedTime': null },
             { $set: { properties } }
         );
     });
