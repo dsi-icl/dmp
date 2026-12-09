@@ -55,6 +55,7 @@ export interface IStudyConfig extends IBase {
     defaultStudyProfile: string | null;
     defaultMaximumFileSize: number;
     defaultRepresentationForMissingValue: string;
+    showDownloadButton?: boolean;
     defaultFileBlocks: IStudyFileBlock[];
     defaultVersioningKeys: string[]; // data clips with same values of such keys will be considered as the same values with different versions
 }
@@ -157,6 +158,7 @@ export class DefaultSettings implements IDefaultSettings {
         defaultStudyProfile: null,
         defaultMaximumFileSize: 8 * 1024 * 1024 * 1024, // 8 GB,
         defaultRepresentationForMissingValue: '99999',
+        showDownloadButton: false,
         defaultFileBlocks: [],
         defaultVersioningKeys: []
     };

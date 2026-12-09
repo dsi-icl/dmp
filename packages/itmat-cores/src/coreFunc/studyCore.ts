@@ -129,6 +129,7 @@ export class StudyCore {
                 defaultStudyProfile: null,
                 defaultMaximumFileSize: 8 * 1024 * 1024 * 1024, // 8 GB,
                 defaultRepresentationForMissingValue: '99999',
+                showDownloadButton: false,
                 defaultFileBlocks: [],
                 defaultVersioningKeys: []
             },
