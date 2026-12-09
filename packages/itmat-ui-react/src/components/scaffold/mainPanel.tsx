@@ -1,5 +1,6 @@
 import { FunctionComponent } from 'react';
 import { Route, Routes, Navigate } from 'react-router-dom';
+import { enumUserTypes } from '@itmat-broker/itmat-types';
 import { DatasetDetailPage } from '../datasetDetail';
 import { DatasetListPage } from '../datasetList';
 import { UserPage } from '../users';
@@ -11,6 +12,7 @@ import { DomainPage } from '../domain';
 import { OrganisationPage } from '../organisation';
 import { InstancePage } from '../instance';
 import { LXDPage } from '../lxd';
+import { SettingsPage } from '../settings';
 import { ProtectedRoute } from '../reusable/protectedRoute/protectedRoute';
 
 export const MainPanel: FunctionComponent = () => {
@@ -34,6 +36,9 @@ export const MainPanel: FunctionComponent = () => {
                     <Route path='/pun/sys/dashboard' />
                     <Route path='/instances' element={<InstancePage />} />
                     <Route path='/lxd' element={<LXDPage />} />
+                </Route>
+                <Route element={<ProtectedRoute customValidator={user => user.type === enumUserTypes.ADMIN} />}>
+                    <Route path='/settings' element={<SettingsPage />} />
                 </Route>
                 <Route path='/profile' element={<ProfilePage />} />
                 <Route path='*' element={<Navigate to='/datasets' />} />

@@ -114,6 +114,11 @@ export const MainMenuBar: FunctionComponent = () => {
                                         <div className={css.button} style={{ color: 'black' }}><DesktopOutlined /> LXD</div>
                                     </NavLink>
                                 </div>
+                                <div>
+                                    <NavLink to='/settings' title='Settings' className={({ isActive }) => isActive ? css.clickedButton : undefined}>
+                                        <div className={css.button} style={{ color: 'black' }}><SettingOutlined /> Settings</div>
+                                    </NavLink>
+                                </div>
                             </div>
                         }]}
                     />

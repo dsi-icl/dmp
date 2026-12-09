@@ -63,6 +63,34 @@ export class ConfigCore {
         return config;
     }
 
+    public async setFavicon(requester: IUserWithoutToken | undefined, logoLink: string | null) {
+        if (!requester) {
+            throw new CoreError(enumCoreErrors.NOT_LOGGED_IN, enumCoreErrors.NOT_LOGGED_IN);
+        }
+        if (requester.type !== enumUserTypes.ADMIN) {
+            throw new CoreError(enumCoreErrors.NO_PERMISSION_ERROR, enumCoreErrors.NO_PERMISSION_ERROR);
+        }
+
+        if (logoLink !== null) {
+            const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(logoLink);
+            const bytes = Buffer.from(match?.[2] ?? '', 'base64');
+            const signature = match?.[1] === 'png' ? '89504e470d0a1a0a' : 'ffd8ff';
+            if (!match || bytes.length > 64 * 1024 || bytes.toString('base64') !== match[2] ||
+                bytes.toString('hex', 0, signature.length / 2) !== signature) {
+                throw new CoreError(enumCoreErrors.CLIENT_MALFORMED_INPUT, 'Upload a PNG or JPEG image no larger than 64 KB.');
+            }
+        }
+
+        const result = await this.db.collections.configs_collection.updateOne(
+            { 'type': enumConfigType.SYSTEMCONFIG, 'key': null, 'life.deletedTime': null },
+            { $set: { 'properties.logoLink': logoLink } }
+        );
+        if (!result.matchedCount) {
+            throw new CoreError(enumCoreErrors.CLIENT_MALFORMED_INPUT, 'System config does not exist.');
+        }
+        return { logoLink };
+    }
+
     /**
      * Edit the config.
      *
