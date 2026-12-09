@@ -94,9 +94,9 @@ These config files need to be editted accordingly for Mongodb database (`databas
 
 `nodemailer{ }` in `packages/itmat-interface/config/config.json` is also required to configure for email service.
 
-To customise the browser tab icon, set `properties.logoLink` on the MongoDB
-`SYSTEMCONFIG` document (`key: null`) to a browser-accessible image URL.
-If the value is missing, null, or blank, there is no custom tab icon.
+Admins can upload or remove the browser tab icon in **Admin → Settings**.
+The image (PNG or JPEG, up to 64 KB) is stored in `SYSTEMCONFIG.properties.logoLink`
+in MongoDB. Existing image URLs still work. An empty setting displays no branded icon.
 
 ### Database setup
 

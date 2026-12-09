@@ -28,6 +28,6 @@ test('uses the configured system logo as the tab icon', () => {
     expect(useConfig).toHaveBeenCalledWith({ configType: enumConfigType.SYSTEMCONFIG, key: null, useDefault: true });
 });
 
-test.each([{}, { logoLink: null }, { logoLink: '' }, { logoLink: ' ' }])('does not render a tab icon for %j', properties => {
-    expect(renderIcon(properties)).toBe('');
+test.each([{}, { logoLink: null }, { logoLink: '' }, { logoLink: ' ' }])('uses a transparent tab icon for %j', properties => {
+    expect(renderIcon(properties)).toContain('href="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"');
 });

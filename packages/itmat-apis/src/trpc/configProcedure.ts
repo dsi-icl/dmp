@@ -109,6 +109,11 @@ export class ConfigRouter {
             })).query(async (opts) => {
                 return await this.configCore.getConfig(opts.input.configType, opts.input.key, opts.input.useDefault);
             }),
+            setFavicon: this.baseProcedure.input(z.object({
+                logoLink: z.string().max(88_000).nullable()
+            })).mutation(async (opts) => {
+                return await this.configCore.setFavicon(opts.ctx.user, opts.input.logoLink);
+            }),
             /**
              * Edit the config.
              *

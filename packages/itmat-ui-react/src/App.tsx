@@ -5,6 +5,8 @@ import Providers from './Providers';
 import Fence from './Fence';
 import { trpc } from './utils/trpc';
 
+const blankIcon = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
 const PageHead: FunctionComponent = () => {
     const { data } = trpc.config.getConfig.useQuery({
         configType: enumConfigType.SYSTEMCONFIG,
@@ -15,7 +17,7 @@ const PageHead: FunctionComponent = () => {
 
     return <Helmet>
         <title>{process.env.REACT_APP_NAME ?? 'Data Management Portal'}</title>
-        {logoLink && <link rel="icon" href={logoLink} />}
+        <link rel="icon" href={logoLink || blankIcon} />
     </Helmet>;
 };
 
