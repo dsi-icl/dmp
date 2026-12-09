@@ -95,8 +95,9 @@ These config files need to be editted accordingly for Mongodb database (`databas
 `nodemailer{ }` in `packages/itmat-interface/config/config.json` is also required to configure for email service.
 
 Admins can upload or remove the browser tab icon in **Admin → Settings**.
-The image (PNG or JPEG, up to 64 KB) is stored in `SYSTEMCONFIG.properties.logoLink`
-in MongoDB. Existing image URLs still work. An empty setting displays no branded icon.
+Choose a PNG or JPEG up to 10 MB, then drag and zoom to crop it to a square.
+The portal saves a 64×64 PNG in `SYSTEMCONFIG.properties.logoLink` in MongoDB.
+Existing image URLs still work. An empty setting displays no branded icon.
 
 ### Database setup
 
