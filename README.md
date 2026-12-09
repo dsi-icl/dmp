@@ -94,6 +94,10 @@ These config files need to be editted accordingly for Mongodb database (`databas
 
 `nodemailer{ }` in `packages/itmat-interface/config/config.json` is also required to configure for email service.
 
+To customise the browser tab icon, set `properties.logoLink` on the MongoDB
+`SYSTEMCONFIG` document (`key: null`) to a browser-accessible image URL.
+If the value is missing, null, or blank, there is no custom tab icon.
+
 ### Database setup
 
 You will need to setup the database and its collections if your database is empty.
