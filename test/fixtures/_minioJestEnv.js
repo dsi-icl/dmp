@@ -101,17 +101,14 @@ class CustomEnvironment {
     async setup() {
         this.global.hasMinio = false;
         if (this.docblockPragmas.with === 'Minio') {
-            const containerSetup = await minioContainerSetup().then(res => {
+            try {
+                const [container, port] = await minioContainerSetup();
+                this.minioContainerName = container;
+                this.global.minioContainerPort = port;
                 this.global.hasMinio = true;
-                return res;
-            }).catch(() => {
-                this.global.hasMinio = false;
-            });
-
-            if (containerSetup) {
-                const [minioContainer, minioPort] = containerSetup;
-                this.minioContainerName = minioContainer;
-                this.global.minioContainerPort = minioPort;
+            } catch (error) {
+                if (process.env.CI) throw error;
+                console.warn('Skipping MinIO tests:', error.message);
             }
         }
     }
