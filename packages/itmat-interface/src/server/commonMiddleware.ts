@@ -49,22 +49,29 @@ export const tokenAuthentication = async (token: string) => {
 };
 
 export async function uploadFileData(req, res) {
-    const busboy = new Busboy({ headers: req.headers });
+    const busboy = Busboy({ headers: req.headers, defParamCharset: 'utf8' });
     const variables: Record<string, string> = {}; // To hold form fields
-    let fileName: string;
     let fileSize = 0;
     const config = await db.collections.configs_collection.findOne({ type: enumConfigType.STUDYCONFIG, key: variables['studyId'] });
     const fileConfig = config ? config.properties : defaultSettings.studyConfig;
     const fileSizeLimit = (fileConfig as IStudyConfig).defaultMaximumFileSize;
     const hash_ = crypto.createHash('sha256');
 
+    const onUploadError = (err: Error) => {
+        if (!res.headersSent) res.status(400).json({ message: 'Failed to upload file.', error: { message: err.message } });
+    };
+    busboy.on('error', onUploadError);
     busboy.on('field', (fieldname, val) => {
         variables[fieldname] = val;  // Capture fields
     });
     let passThrough: PassThrough;
     // Capture file stream and upload it immediately
-    busboy.on('file', (fieldname, file, filename) => {
-        fileName = filename; // Store the filename
+    busboy.on('file', (fieldname, file, { filename }) => {
+        file.on('error', onUploadError);
+        if (!filename) {
+            file.resume();
+            return onUploadError(new Error('Missing filename.'));
+        }
         const fileUri = uuid(); // Generate unique file identifier
 
         passThrough = new PassThrough(); // Create a passthrough stream
@@ -90,6 +97,7 @@ export async function uploadFileData(req, res) {
 
         // When the file stream ends
         file.on('end', async () => {
+            if (res.headersSent) return;
             try {
                 // Upload file to MinIO
                 const minioUploadPromise = objStore.uploadFile(passThrough, variables['studyId'], fileUri, fileSize);
@@ -97,8 +105,10 @@ export async function uploadFileData(req, res) {
                 await minioUploadPromise;
             } catch (err: unknown) {
                 // Return a response with the error message
-                return res.status(500).json({ message: 'Error uploading file to MinIO', error: { message: (err as CoreError).message } });
+                if (!res.headersSent) res.status(500).json({ message: 'Error uploading file to MinIO', error: { message: (err as CoreError).message } });
+                return;
             }
+            if (res.headersSent) return;
 
             // Hash the file and proceed with the file entry creation
             const hashString = hash_.digest('hex');
@@ -112,7 +122,7 @@ export async function uploadFileData(req, res) {
                 id: uuid(),
                 studyId: variables['studyId'],
                 userId: null,
-                fileName: fileName,
+                fileName: filename,
                 fileSize: fileSize,
                 description: variables['description'],
                 uri: fileUri,
@@ -138,7 +148,7 @@ export async function uploadFileData(req, res) {
                     fileEntry,
                     JSON.stringify({
                         ...JSON.parse(variables['properties'] ?? '{}'),
-                        FileName: fileName
+                        FileName: filename
                     })
                 );
 
@@ -150,15 +160,6 @@ export async function uploadFileData(req, res) {
                 return res.status(400).json({ message: 'Failed to upload file.', error: { message: (err as CoreError).message } });
             }
         });
-
-        file.on('error', (err) => {
-            return res.status(400).json({ message: 'Failed to upload file.', error: { message: (err as CoreError).message } });
-        });
-    });
-
-    // When Busboy finishes processing
-    busboy.on('finish', () => {
-        // No need to respond here; we already send the response after upload completion
     });
 
     // Pipe the request into Busboy to handle the file stream
