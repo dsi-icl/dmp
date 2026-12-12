@@ -3,9 +3,9 @@ const nxPreset = require('@nx/jest/preset').default;
 
 module.exports = {
     ...nxPreset,
-    // uuid is ESM-only; let Jest transform it alongside the application.
+    // Transform ESM-only uuid and the MongoDB driver's dynamic import of node:os.
     transformIgnorePatterns: [
-        'node_modules[\\\\/](?!uuid[\\\\/])',
+        'node_modules[\\\\/](?!(uuid|mongodb)[\\\\/])',
         '\\.pnp\\.[^\\\\/]+$',
         'test[\\\\/]fixtures[\\\\/]_minio'
     ],
