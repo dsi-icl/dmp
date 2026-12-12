@@ -5,13 +5,13 @@ import { IObjectStoreConfig, IDatabaseBaseConfig, Logger } from '@itmat-broker/i
 import configDefaults from '../../config/config.sample.json';
 import { IServerConfig } from './server.js';
 import chalk from 'chalk';
-import SMTPTransport from 'nodemailer/lib/smtp-transport';
+import type { SMTPTransportOptions } from 'nodemailer';
 
 export interface IConfiguration extends IServerConfig {
     appName: string;
     database: IDatabaseBaseConfig;
     objectStore: IObjectStoreConfig;
-    nodemailer: SMTPTransport.Options & { auth: { user: string, pass: string } };
+    nodemailer: SMTPTransportOptions & { auth: { user: string, pass: string } };
     aesSecret: string;
     sessionsSecret: string;
     adminEmail: string;
