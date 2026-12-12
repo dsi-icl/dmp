@@ -110,7 +110,7 @@
         "@nivo/pie": "0.88.0",
         "@nivo/treemap": "0.88.0",
         "@simplewebauthn/browser": "^10.0.0",
-        "@simplewebauthn/server": "^10.0.1",
+        "@simplewebauthn/server": "^13.3.2",
         "@swc/helpers": "0.5.17",
         "@tanstack/react-query": "4.36.1",
         "@trpc/client": "10.45.4",
