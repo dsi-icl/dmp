@@ -19,6 +19,8 @@ import { encodeQueryParams } from './helper';
 import { PublicKeyCredentialCreationOptionsJSON, RegistrationResponseJSON, PublicKeyCredentialRequestOptionsJSON, AuthenticationResponseJSON } from '@simplewebauthn/types';
 
 import { startRegistration, startAuthentication } from '@simplewebauthn/browser';
+import { verifyAuthenticationResponse } from '@simplewebauthn/server';
+import { verifySignature } from '@simplewebauthn/server/helpers';
 import {
     RegistrationResponseJSON,
     PublicKeyCredentialCreationOptionsJSON
@@ -27,6 +29,14 @@ import {
 import { WebauthnCore } from '@itmat-broker/itmat-cores';
 import { getRequiredMinioPort } from './types';
 
+test('WebAuthn verifies an ES256 signature with the real ASN.1 parser', async () => {
+    // Fixed test vector: a COSE P-256 public key and DER signature over the fixture text.
+    const credentialPublicKey = Buffer.from('pQECAyYgASFYIK-r5pWJr7vg2ISAvG8d12ud7KS0psEmCgLFVsu_35D2IlggQOwwAF_vGP0lUEAj3wjur9kGpW3MNsrneUcNcxK5FEY', 'base64url');
+    const signature = Buffer.from('MEYCIQCqlFJ192SzKG808WaOBuQc1JjzXDzL0s4Hf4z2icIvcwIhAO22arDjEFZ_6aMq74Eatlfe32ez1yRiEepk7PcS3bLR', 'base64url');
+    const data = Buffer.from('DMP WebAuthn fixture');
+    await expect(verifySignature({ credentialPublicKey, signature, data })).resolves.toBe(true);
+    await expect(verifySignature({ credentialPublicKey, signature, data: Buffer.from('changed') })).resolves.toBe(false);
+});
 
 if (global.hasMinio) { // eslint-disable-line no-undef
     let app: Express;
@@ -146,7 +156,12 @@ if (global.hasMinio) { // eslint-disable-line no-undef
             const webauthnRecord = await db.collections.webauthn_collection.findOne({ userId: userProfile.id });
             expect(webauthnRecord).toBeDefined();
             expect(webauthnRecord?.devices).toHaveLength(1);
-            expect(webauthnRecord?.devices[0].credentialID).toBe(attestationResponse.rawId);
+            const device = webauthnRecord?.devices[0];
+            expect(device?.credentialID).toBe(attestationResponse.rawId);
+            expect(device?.id).toBeDefined();
+            expect(device?.id).not.toBe(device?.credentialID);
+            expect(device?.credentialPublicKey.buffer.byteLength).toBeGreaterThan(0);
+            expect(device?.transports).toEqual(attestationResponse.response.transports);
         });
 
 
@@ -180,6 +195,13 @@ if (global.hasMinio) { // eslint-disable-line no-undef
             expect(webauthnRecord).toBeDefined();
             expect(webauthnRecord?.devices).toHaveLength(1);
             expect(webauthnRecord?.devices[0].counter).toBeGreaterThan(0);
+            expect(verifyAuthenticationResponse).toHaveBeenCalledWith(expect.objectContaining({
+                credential: {
+                    id: assertionResponse.rawId,
+                    publicKey: new Uint8Array([1, 2, 3]),
+                    counter: 0
+                }
+            }));
         });
         test('Should retrieve, update, and delete WebAuthn registered device successfully', async () => {
             // Step 1: Retrieve the registered devices using the API

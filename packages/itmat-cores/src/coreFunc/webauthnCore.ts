@@ -221,14 +221,14 @@ export class WebauthnCore {
             });
 
             if (verified && registrationInfo) {
-                const { credentialPublicKey, credentialID, counter } = registrationInfo;
+                const { credential } = registrationInfo;
                 device_id = uuid();
 
                 const newDevice: AuthenticatorDevice = {
-                    credentialPublicKey,
-                    credentialID,
-                    counter,
-                    transports: attestationResponse.response.transports,
+                    credentialPublicKey: credential.publicKey,
+                    credentialID: credential.id,
+                    counter: credential.counter,
+                    transports: credential.transports,
                     id: device_id,
                     origin: origin
                 };
@@ -342,9 +342,9 @@ export class WebauthnCore {
                 expectedChallenge: decodedChallengeString,
                 expectedOrigin: origin,
                 expectedRPID: rpID,
-                authenticator: {
-                    credentialPublicKey: device.credentialPublicKey.buffer as Uint8Array,
-                    credentialID: device.credentialID,
+                credential: {
+                    publicKey: device.credentialPublicKey.buffer as Uint8Array,
+                    id: device.credentialID,
                     counter: device.counter
                 },
                 requireUserVerification: true

@@ -34,9 +34,12 @@ jest.mock('@simplewebauthn/server', () => ({
     verifyRegistrationResponse: jest.fn().mockResolvedValue({
         verified: true,
         registrationInfo: {
-            credentialPublicKey: new Uint8Array([1, 2, 3]), // Mocked public key
-            credentialID: 'mock_rawId', // Should match the rawId in startRegistration mock
-            counter: 0
+            credential: {
+                publicKey: new Uint8Array([1, 2, 3]),
+                id: 'mock_rawId',
+                counter: 0,
+                transports: ['internal']
+            }
         }
     }),
     verifyAuthenticationResponse: jest.fn().mockResolvedValue({
