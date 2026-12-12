@@ -15,7 +15,7 @@
         "Florian Guitton <f.guitton@imperial.ac.uk>"
     ],
     "dependencies": {
-        "bcrypt": "5.1.1",
+        "bcrypt": "6.0.0",
         "compression": "1.8.0",
         "express": "4.21.2",
         "express-rate-limit": "7.5.0",
