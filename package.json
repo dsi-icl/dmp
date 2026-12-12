@@ -85,7 +85,7 @@
         "jest": "^30.0.0-alpha.7",
         "jest-environment-jsdom": "^30.0.0-alpha.7",
         "mongodb-memory-server": "10.1.4",
-        "nx": "20.4.6",
+        "nx": "22.7.10",
         "prettier": "^3.7.4",
         "react-refresh": "^0.16.0",
         "supertest": "7.0.0",
