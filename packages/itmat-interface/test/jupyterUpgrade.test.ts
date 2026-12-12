@@ -1,8 +1,13 @@
 import http from 'node:http';
 import { AddressInfo, Socket } from 'node:net';
 import { InstanceCore } from '@itmat-broker/itmat-cores';
+import { MemoryStore } from 'express-rate-limit';
 import { WebSocket, WebSocketServer } from 'ws';
-import { proxyJupyterUpgrade } from '../src/lxd';
+import { db } from '../src/database/database';
+import { proxyJupyterUpgrade, stopProxyCacheCleanup } from '../src/lxd';
+import * as middleware from '../src/server/commonMiddleware';
+import { Router } from '../src/server/router';
+import config from '../src/utils/configManager';
 
 const host = '127.0.0.1';
 const path = '/jupyter/lab/api/kernels/sample/channels';
@@ -41,9 +46,9 @@ async function portal(upstreamPort: number, userId?: string) {
     }));
 }
 
-async function handshakeStatus(port: number) {
+async function handshakeStatus(port: number, headers: http.OutgoingHttpHeaders = {}) {
     return new Promise<number>((resolve, reject) => {
-        const client = new WebSocket('ws://' + host + ':' + port + path);
+        const client = new WebSocket('ws://' + host + ':' + port + path, { headers });
         client.once('unexpected-response', (request, response) => {
             resolve(response.statusCode ?? 0);
             response.destroy();
@@ -56,6 +61,26 @@ async function handshakeStatus(port: number) {
         client.once('error', reject);
     });
 }
+
+test('limits Jupyter upgrades per client before authentication', async () => {
+    jest.spyOn(db, 'client', 'get').mockReturnValue({} as typeof db.client);
+    const authenticate = jest.spyOn(middleware, 'tokenAuthentication').mockResolvedValue(null);
+    const increment = jest.spyOn(MemoryStore.prototype, 'increment');
+    try {
+        const router = new Router(config);
+        await router.init();
+        const port = await listen(router.getServer());
+        increment.mockResolvedValueOnce({ totalHits: 201, resetTime: new Date() });
+        expect(await handshakeStatus(port, { 'X-Forwarded-For': '192.0.2.9, 192.0.2.1' })).toBe(429);
+        expect(authenticate).not.toHaveBeenCalled();
+        expect(await handshakeStatus(port, { 'X-Forwarded-For': '192.0.2.2' })).toBe(403);
+        expect(authenticate).toHaveBeenCalledTimes(1);
+        expect(increment.mock.calls).toEqual([['192.0.2.1'], ['192.0.2.2']]);
+    } finally {
+        stopProxyCacheCleanup();
+        jest.restoreAllMocks();
+    }
+});
 
 test.each([404, 500])('preserves upstream HTTP %s before opening a WebSocket', async status => {
     const upstreamPort = await listen(http.createServer((_req, res) => res.writeHead(status).end()));

@@ -28,7 +28,7 @@ import { Logger } from '@itmat-broker/itmat-commons';
 
 export class Router {
     private readonly app: Express;
-    private readonly jupyterUpgradeAuth = express.Router();
+    private readonly jupyterUpgradeAuth = express();
     private readonly server: http.Server;
     private readonly config: IConfiguration;
     // public readonly proxies: Array<RequestHandler<Request, Response>> = [];
@@ -134,7 +134,15 @@ export class Router {
         };
         this.app.use(authenticateToken);
 
-        // HTTP upgrade events do not run the Express middleware chain.
+        // Upgrade events bypass the HTTP app. Resolve client IPs using the same proxy policy.
+        this.jupyterUpgradeAuth.set('trust proxy', this.app.get('trust proxy'));
+        this.jupyterUpgradeAuth.use(rateLimit({
+            windowMs: 60_000,
+            limit: 200,
+            legacyHeaders: false,
+            // The upgrade response is not attached to the socket.
+            handler: req => rejectJupyterUpgrade(req.socket, 429)
+        }));
         this.jupyterUpgradeAuth.use(sessionMiddleware, passportInit, passportSession, authenticateToken);
 
         this.server = http.createServer({
