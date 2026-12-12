@@ -5,7 +5,6 @@
         "allowJs": true
     },
     "include": [
-        ".eslintrc.js",
         ".commitlintrc.cjs",
         "scripts/**/*.js",
         "scripts/**/*.ts",
