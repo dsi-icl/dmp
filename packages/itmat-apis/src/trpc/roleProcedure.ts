@@ -58,7 +58,7 @@ export class RoleRouter {
                 description: z.optional(z.string().optional()),
                 dataPermissions: z.optional(z.array(z.object({
                     fields: z.array(z.string()),
-                    dataProperties: z.record(z.array(z.string())),
+                    dataProperties: z.record(z.string(), z.array(z.string())),
                     includeUnVersioned: z.boolean(),
                     permission: z.number()
                 }))),
@@ -93,7 +93,7 @@ export class RoleRouter {
                 description: z.optional(z.string().optional()),
                 dataPermissions: z.optional(z.array(z.object({
                     fields: z.array(z.string()),
-                    dataProperties: z.record(z.array(z.string())),
+                    dataProperties: z.record(z.string(), z.array(z.string())),
                     includeUnVersioned: z.boolean(),
                     permission: z.number()
                 }))),
