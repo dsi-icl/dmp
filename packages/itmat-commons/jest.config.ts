@@ -15,10 +15,4 @@ export default {
     moduleFileExtensions: ['ts', 'js', 'html'],
     coverageDirectory: '../../coverage/packages/itmat-commons',
     testEnvironment: "<rootDir>/../../test/fixtures/_minioJestEnv",
-    transformIgnorePatterns: [
-        "node_modules",
-        "\\.pnp\\.[^\\\/]+$",
-        "test[\\/]fixtures[\\/]_minio"
-    ],
-    moduleNameMapper:{"^uuid$": "uuid"} 
 };

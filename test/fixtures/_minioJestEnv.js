@@ -18,6 +18,7 @@ class CustomEnvironment {
         global.setInterval = setInterval;
         global.setTimeout = setTimeout;
         global.Buffer = Buffer;
+        global.crypto = require('node:crypto').webcrypto;
         global.setImmediate = setImmediate;
         global.clearImmediate = clearImmediate;
         global.ArrayBuffer = ArrayBuffer;
