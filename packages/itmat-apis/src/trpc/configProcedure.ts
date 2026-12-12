@@ -11,7 +11,7 @@ const ZBase = z.object({
         deletedTime: z.number().nullable(),
         deletedUser: z.string().nullable()
     }),
-    metadata: z.record(z.unknown())
+    metadata: z.record(z.string(), z.unknown())
 });
 
 // ZSystemConfig schema
