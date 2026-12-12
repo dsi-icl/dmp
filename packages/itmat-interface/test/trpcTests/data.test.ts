@@ -16,6 +16,8 @@ import config from '../../config/config.sample.json';
 import { v4 as uuid } from 'uuid';
 import { enumUserTypes, enumStudyRoles, enumDataTypes, enumASTNodeTypes, enumConditionOps, enumConfigType, enumCoreErrors } from '@itmat-broker/itmat-types';
 import { encodeQueryParams } from './helper';
+import { readFile } from 'node:fs/promises';
+import { buffer } from 'node:stream/consumers';
 import path from 'path';
 import { getRequiredMinioPort } from './types';
 
@@ -1308,8 +1310,9 @@ if (global.hasMinio) {
                     dataType: enumDataTypes.FILE
                 });
             const filePath = path.join(__dirname, '../filesForTests/I7N3G6G-MMM7N3G6G-20200704-20200721.txt');
+            const filename = 'étude.txt';
             const request = authorisedUser.post('/trpc/data.uploadStudyFileData')
-                .attach('file', filePath)
+                .attach('file', filePath, filename)
                 .field('studyId', study.id)
                 .field('fieldId', '1')
                 .field('properties', JSON.stringify({
@@ -1322,7 +1325,23 @@ if (global.hasMinio) {
             const dataObj = await db.collections.data_collection.findOne({});
             expect(response.body.result.data.id).toBe(fileObj.id);
             expect(dataObj?.value).toBe(fileObj.id);
+            expect(fileObj.fileName).toBe(filename);
+            const uploaded = await objStore.downloadFile(study.id, fileObj.uri);
+            expect(await buffer(uploaded)).toEqual(await readFile(filePath));
 
+        });
+        test('Reject a study upload without a filename', async () => {
+            const response = await authorisedUser.post('/trpc/data.uploadStudyFileData')
+                .attach('file', Buffer.from('sample'), { contentType: 'application/octet-stream' });
+            expect(response.status).toBe(400);
+            expect(response.body.error.message).toBe('Missing filename.');
+        });
+        test('Reject an incomplete study upload', async () => {
+            const response = await authorisedUser.post('/trpc/data.uploadStudyFileData')
+                .set('Content-Type', 'multipart/form-data; boundary=study')
+                .send('--study\r\nContent-Disposition: form-data; name="file"; filename="sample.txt"\r\n\r\nsample');
+            expect(response.status).toBe(400);
+            expect(response.body.message).toBe('Failed to upload file.');
         });
         test('Upload a file data (study does not exist)', async () => {
             await authorisedUser.post('/trpc/data.createStudyField')
