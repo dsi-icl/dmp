@@ -53,8 +53,7 @@
         "@nx/eslint:lint": {
             "inputs": [
                 "default",
-                "{workspaceRoot}/.eslintrc.json",
-                "{workspaceRoot}/.eslintrc.js"
+                "{workspaceRoot}/eslint.config.js"
             ],
             "cache": true
         }
