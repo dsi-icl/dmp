@@ -276,10 +276,10 @@ export class DMPFileSystem extends webdav.FileSystem {
                     fileBuffer.push(chunk);
                     callback();
                 },
-                async final(callback) {
+                final(callback) {
                     if (!isFinalCalled) {
                         isFinalCalled = true;
-                        await _this.driveCore.createDriveFile(
+                        _this.driveCore.createDriveFile(
                             user,
                             parentNode.id,
                             undefined,
@@ -290,7 +290,7 @@ export class DMPFileSystem extends webdav.FileSystem {
                                 mimetype: 'application/octet-stream',  // or a more accurate MIME type if known
                                 encoding: 'utf-8'
                             }
-                        ).then(() => callback(null)).catch((err: Error | null | undefined) => callback(err));
+                        ).then(() => callback(null), callback);
                     }
                 }
             });
