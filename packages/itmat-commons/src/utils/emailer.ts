@@ -1,7 +1,7 @@
-import nodemailer, { SendMailOptions } from 'nodemailer';
+import nodemailer, { type SendMailOptions, type Transporter } from 'nodemailer';
 
 export class Mailer {
-    private readonly _client: nodemailer.Transporter;
+    private readonly _client: Transporter;
 
     constructor(config: Parameters<typeof nodemailer.createTransport>[0]) {
         this._client = nodemailer.createTransport(config);
