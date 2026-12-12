@@ -21,13 +21,14 @@ import { Readable } from 'stream';
 import { z } from 'zod';
 import { createtRPCContext } from '@itmat-broker/itmat-apis';
 import { APICalls } from './helper';
-import { registerContainSocketServer, registerJupyterSocketServer, jupyterProxyMiddleware, vncProxyMiddleware, registerVNCSocketServer, initializeProxyCacheCleanup } from '../lxd';
+import { registerContainSocketServer, proxyJupyterUpgrade, rejectJupyterUpgrade, jupyterProxyMiddleware, vncProxyMiddleware, registerVNCSocketServer, initializeProxyCacheCleanup } from '../lxd';
 import { Socket } from 'node:net';
 import { Logger } from '@itmat-broker/itmat-commons';
 
 
 export class Router {
     private readonly app: Express;
+    private readonly jupyterUpgradeAuth = express.Router();
     private readonly server: http.Server;
     private readonly config: IConfiguration;
     // public readonly proxies: Array<RequestHandler<Request, Response>> = [];
@@ -70,27 +71,27 @@ export class Router {
         type MongoStoreOptions = Parameters<typeof MongoStore.create>[0];
         const sessionClient = db.client as unknown as NonNullable<MongoStoreOptions['client']>; // align with connect-mongo's MongoClient declaration
 
-        this.app.use(
-            session({
-                store: process.env['NODE_ENV'] === 'test' ? undefined : MongoStore.create({
-                    client: sessionClient,
-                    collectionName: config.database.collections['sessions_collection']
-                }),
-                secret: this.config.sessionsSecret,
-                saveUninitialized: false,
-                resave: false,
-                rolling: true,
-                cookie: {
-                    maxAge: 2 * 60 * 60 * 1000 /* 2 hour */,
-                    secure: 'auto'
-                }
-            })
-        );
+        const sessionMiddleware = session({
+            store: process.env['NODE_ENV'] === 'test' ? undefined : MongoStore.create({
+                client: sessionClient,
+                collectionName: config.database.collections['sessions_collection']
+            }),
+            secret: this.config.sessionsSecret,
+            saveUninitialized: false,
+            resave: false,
+            rolling: true,
+            cookie: {
+                maxAge: 2 * 60 * 60 * 1000 /* 2 hour */,
+                secure: 'auto'
+            }
+        });
+        this.app.use(sessionMiddleware);
 
 
         /* authenticating user of the request */
-        this.app.use(passport.initialize());
-        this.app.use(passport.session());
+        const passportInit = passport.initialize();
+        const passportSession = passport.session();
+        this.app.use(passportInit, passportSession);
         passport.serializeUser(userLoginUtils.serialiseUser);
         passport.deserializeUser(userLoginUtils.deserialiseUser);
 
@@ -115,7 +116,7 @@ export class Router {
         }));
 
         // authentication middleware
-        this.app.use((req, res, next) => {
+        const authenticateToken: NativeRequestHandler = (req, res, next) => {
             let token: string = req.headers.authorization || '';
             if (token.startsWith('Bearer ') || token.startsWith('BEARER')) {
                 token = token.slice(7);
@@ -130,7 +131,11 @@ export class Router {
                 .catch(() => {
                     next();
                 });
-        });
+        };
+        this.app.use(authenticateToken);
+
+        // HTTP upgrade events do not run the Express middleware chain.
+        this.jupyterUpgradeAuth.use(sessionMiddleware, passportInit, passportSession, authenticateToken);
 
         this.server = http.createServer({
             keepAlive: true,
@@ -316,13 +321,6 @@ export class Router {
 
         registerContainSocketServer(containerWsServer, apiCalls.lxdManager);
 
-        // Create WebSocket server for  connections
-        const targetWsServer = new WebSocketServer({
-            noServer: true
-        });
-
-        registerJupyterSocketServer(targetWsServer, apiCalls.instanceCore);
-
         // Create WebSocket server for VNC connections
         const vncWsServer = new WebSocketServer({
             noServer: true
@@ -333,25 +331,17 @@ export class Router {
         // Upgrade handler for WebSocket requests
         this.server.on('upgrade', (req, socket: Socket, head: Buffer) => {
 
-            if (req.url?.startsWith('/jupyter')) {
-                const instance_id = req.url.split('/')[2];  // Extract instance ID from the URL
-
-                if (!instance_id) {
-                    Logger.error('No instance ID found in URL.');
-                    socket.end();
-                    return;
-                }
-                try {
-                    targetWsServer.handleUpgrade(req, socket, head, (ws) => {
-
-                        targetWsServer.emit('connection', ws, req);  // Forward the upgrade to the container WebSocket server
-                    }
-                    );
-                } catch (error) {
-                    Logger.log(`error ${JSON.stringify(error)}`);
-                    socket.end();  // End socket if there's an error creating the proxy
-                    return;
-                }
+            if (req.url === '/jupyter' || req.url?.startsWith('/jupyter/')) {
+                socket.on('error', () => socket.destroy());
+                socket.resume(); // Detect disconnects while waiting for auth or the upstream handshake.
+                const authRequest = req as Request;
+                const authResponse = new http.ServerResponse(req) as Response;
+                this.jupyterUpgradeAuth(authRequest, authResponse, (error?: unknown) => {
+                    if (socket.destroyed || socket.readableEnded) return;
+                    if (error) return rejectJupyterUpgrade(socket, 500);
+                    void proxyJupyterUpgrade(req, socket, head, authRequest.user?.id, apiCalls.instanceCore)
+                        .catch(() => rejectJupyterUpgrade(socket, 502));
+                });
             }
             // handle VNC websocket connections
             else if (req.url?.startsWith('/matlab')) {

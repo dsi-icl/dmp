@@ -118,201 +118,92 @@ export const registerContainSocketServer = (server: WebSocketServer, lxdManager:
 
 
 
-export const registerJupyterSocketServer = (server: WebSocketServer, instanceCore: InstanceCore) => {
+const jupyterHandshakeHeaders = [
+    'sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol', 'sec-websocket-extensions'
+] as const;
 
-    server.on('connection', (clientSocket, req) => {
-        const handleConnection = async () => {
+export function rejectJupyterUpgrade(socket: net.Socket, status: number) {
+    if (socket.writable && !socket.destroyed) {
+        socket.end('HTTP/1.1 ' + status + ' ' + http.STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    }
+}
 
-            clientSocket.pause();
-            clientSocket.binaryType = 'arraybuffer';
+export async function proxyJupyterUpgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer,
+    userId: string | undefined, instanceCore: InstanceCore) {
+    const instanceId = /^\/jupyter\/([^/?]+)(?:\/|\?|$)/.exec(req.url ?? '')?.[1];
+    if (!instanceId || req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket') {
+        return rejectJupyterUpgrade(socket, 400);
+    }
+    if (!await verifyInstanceAccess(instanceId, userId, instanceCore)) {
+        return rejectJupyterUpgrade(socket, 403);
+    }
 
-            // Extract subprotocol from the client's WebSocket request
-            const clientSubprotocol = req.headers['sec-websocket-protocol'] || '';
+    let target: { ip: string; port: number };
+    try {
+        target = await getInstanceTarget(instanceId, instanceCore, userId);
+    } catch {
+        return rejectJupyterUpgrade(socket, 502);
+    }
+    if (socket.destroyed || socket.readableEnded) return;
 
-            let containerSocket: WebSocket | undefined;
+    // Forward only handshake headers, not Portal session cookies or authorization.
+    const authority = net.isIPv6(target.ip) ? '[' + target.ip + ']:' + target.port : target.ip + ':' + target.port;
+    const headers: http.OutgoingHttpHeaders = { connection: 'Upgrade', upgrade: 'websocket', origin: 'http://' + authority };
+    for (const name of jupyterHandshakeHeaders) {
+        if (req.headers[name] !== undefined) headers[name] = req.headers[name];
+    }
 
-            if ( !req.url ||!req.url?.startsWith('/jupyter')){
-                Logger.log(`Error request ${req.url}`);
-                clientSocket.close(4004, 'Invalid Jupyter path');
-                return;
-            }
-
-            // get the instance_id from the url
-            const instance_id = req.url?.split('/')[2] ?? '';
-            if (!instance_id) {
-                clientSocket.close(4004, 'Missing instance ID');
-                return;
-            }
-
-            const clientMessageBuffers: Array<[RawData, boolean]> = [];
-            const containerMessageBuffers: Array<[RawData, boolean]> = [];
-
-            let ip = ''; // Initialize with a default value
-            let port = 0; // Initialize with a default value
-            try {
-                // Get the container IP according to the instance_id
-                const result = await getInstanceTarget(instance_id, instanceCore);
-                ({ ip, port } = result); // Wrap destructuring in parentheses
-            } catch (error) {
-                Logger.error(`Failed to retrieve container IP: ${JSON.stringify(error)}`);
-                clientSocket.close(4013, 'Failed to get container IP');
-                return;
-            }
-
-            const targetUrl = `ws://${ip}:${port}${req.url}`;
-            const flushClientMessageBuffers = () => {
-
-                if (containerSocket && containerSocket.readyState === WebSocket.OPEN) {
-
-                    if (clientMessageBuffers.length > 0) {
-                        const buffer = clientMessageBuffers.shift();
-                        if (buffer !== undefined) {
-                            const [message, isBinary] = buffer;
-                            containerSocket.send(message, { binary: isBinary }, (err) => {
-                                if (err) {
-                                    console.error('Error sending message to container:', err);
-                                }
-                            });
-                            if (clientMessageBuffers.length > 0)
-                                flushClientMessageBuffers();
-                        } else {
-                            console.error('Unexpected undefined buffer');
-                        }
-                    }
-                }
-            };
-
-            const flushContainerMessageBuffers = () => {
-                if (clientSocket.readyState === WebSocket.OPEN) {
-
-                    if (containerMessageBuffers.length > 0) {
-                        const buffer = containerMessageBuffers.shift();
-                        if (buffer !== undefined) {
-                            const [message, isBinary] = buffer;
-                            clientSocket.send(message, { binary: isBinary }, (err) => {
-                                if (err) {
-                                    console.error('Error sending message to client:', err);
-                                }
-                            });
-                            if (containerMessageBuffers.length > 0)
-                                flushContainerMessageBuffers();
-                        }
-                    }
-
-                }
-            };
-            clientSocket.on('message', (message, isBinary) => {
-            // Buffer the message and send it to the containerSocket
-                clientMessageBuffers.push([message, isBinary]);
-                flushClientMessageBuffers();
-            });
-            clientSocket.on('open', () => {
-                clientSocket.ping();
-            }   );
-
-            clientSocket.on('error', (error) => {
-                Logger.error(`clientSocket error: ${JSON.stringify(error, null, 2)}`);
-                if (containerSocket && containerSocket.readyState === WebSocket.OPEN) {
-                    containerSocket.close(4000, 'Client WebSocket encountered an error.');
-                }
-            });
-
-            clientSocket.on('close', (code, reason) => {
-                console.log('clientSocket closed. Code:', code, 'Reason:', reason.toString());
-                if (containerSocket && containerSocket.readyState === WebSocket.OPEN) {
-                    containerSocket.close(4001, `Client WebSocket closed. Code: ${code}`);
-                }
-                // if is connecting, then set a interval to close the container socket
-                else if (containerSocket && containerSocket.readyState === WebSocket.CONNECTING) {
-                    const interval = setInterval(() => {
-                        if (containerSocket?.readyState === WebSocket.OPEN) {
-                            containerSocket?.close(4001, `Client WebSocket closed. Code: ${code}`);
-                            clearInterval(interval);
-                        }
-                    }, 1000);
-                }
-            });
-
-
-            try {
-
-                // Determine the protocol for the Origin header
-                const originProtocol = req.headers['x-forwarded-proto'] === 'https' ? 'wss' : 'ws';
-
-                // Create WebSocket connection to the backend (container)
-                const headers = {
-                    'Sec-WebSocket-Protocol': clientSubprotocol,  // Pass client's subprotocol if provided
-                    'Sec-WebSocket-Key': req.headers['sec-websocket-key'],
-                    'Sec-WebSocket-Version': req.headers['sec-websocket-version'],
-                    'Sec-WebSocket-Extensions': req.headers['sec-websocket-extensions'],
-                    'pragma': req.headers['pragma'],
-                    'cache-control': req.headers['cache-control'],
-                    'upgrade': req.headers['upgrade'],
-                    'connection': req.headers['connection'],
-                    'Accept-Encoding': req.headers['accept-encoding'],
-                    'Accept-Language': req.headers['accept-language'],
-                    'User-Agent': req.headers['user-agent'],
-                    'Host': `${ip}:${port}`, // Set the Host header
-                    'Origin': `${originProtocol}://${ip}:${port}` // Set the Origin header
-                };
-
-                // Create WebSocket connection to the backend (container)
-                containerSocket = new WebSocket(targetUrl,
-                    clientSubprotocol ? [clientSubprotocol] : [],
-                    { headers });
-                containerSocket.binaryType = 'arraybuffer';
-
-                containerSocket.pause();
-
-
-                // Set maximum listeners to prevent memory leaks
-                containerSocket.setMaxListeners(20);
-                clientSocket.setMaxListeners(20);
-
-                containerSocket.on('message', (message, isBinary) => {
-                    containerMessageBuffers.push([message, isBinary]);
-                    flushContainerMessageBuffers();
-                });
-
-                containerSocket.on('open', () => {
-                    flushClientMessageBuffers();
-                });
-
-                containerSocket.on('error', (error) => {
-                    Logger.error(`Container WebSocket error: ${JSON.stringify(error, null, 2)}`);
-                    if (clientSocket && clientSocket.readyState === WebSocket.OPEN) {
-                        clientSocket.close(4002, 'Container WebSocket encountered an error.');
-                    }
-                });
-
-                containerSocket.on('close', (code, reason) => {
-                    flushContainerMessageBuffers();
-                    if (clientSocket?.readyState === WebSocket.OPEN)
-                        clientSocket?.close(4010, `The container socket was closed with code${code}: ${reason.toString()}`);
-                });
-
-                containerSocket.resume();
-                clientSocket.resume();
-
-
-            } catch (error) {
-                console.error('Failed to create container WebSocket:', error);
-                if (clientSocket?.readyState === WebSocket.OPEN)
-                    clientSocket?.close(4015, 'The container socket failed to open');
-                if (containerSocket?.readyState === WebSocket.OPEN)
-                    containerSocket?.close(4015, 'The container socket failed to open');
-            }
-        };
-        // Call the async function
-        handleConnection().catch((error) => {
-            Logger.error(`Error handling jupyter connection: ${JSON.stringify(error)}`);
-            clientSocket.close();
-        });
+    const upstream = http.request({ hostname: target.ip, port: target.port, path: req.url, headers, agent: false });
+    const cancel = () => upstream.destroy();
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+        timedOut = true;
+        rejectJupyterUpgrade(socket, 504);
+        cancel();
+    }, 10000);
+    const cleanup = () => {
+        clearTimeout(deadline);
+        socket.off('end', cancel);
+        socket.off('close', cancel);
+    };
+    socket.once('end', cancel);
+    socket.once('close', cancel);
+    upstream.once('error', () => {
+        cleanup();
+        if (!timedOut && !socket.readableEnded) rejectJupyterUpgrade(socket, 502);
     });
-    server.on('error', (err) => {
-        Logger.error(`LXD Jupyter socket broker errored: ${JSON.stringify(err)}`);
+    upstream.once('response', res => {
+        cleanup();
+        const status = res.statusCode ?? 502;
+        rejectJupyterUpgrade(socket, status >= 400 && status <= 599 ? status : 502);
+        res.destroy();
     });
-};
+    upstream.once('upgrade', (res, peer, peerHead) => {
+        cleanup();
+        if (socket.destroyed || socket.readableEnded) {
+            peer.destroy();
+            return;
+        }
+        if (res.statusCode !== 101 || res.headers.upgrade?.toLowerCase() !== 'websocket') {
+            peer.destroy();
+            rejectJupyterUpgrade(socket, 502);
+            return;
+        }
+        peer.on('error', () => socket.destroy());
+        peer.once('close', () => socket.destroy());
+        socket.once('close', () => peer.destroy());
+        const reply = ['HTTP/1.1 101 Switching Protocols', 'Connection: Upgrade', 'Upgrade: websocket'];
+        for (const name of ['sec-websocket-accept', 'sec-websocket-protocol', 'sec-websocket-extensions']) {
+            const value = res.headers[name];
+            if (typeof value === 'string') reply.push(name + ': ' + value);
+        }
+        socket.write(reply.join('\r\n') + '\r\n\r\n');
+        if (peerHead.length) socket.write(peerHead);
+        if (head.length) peer.write(head);
+        socket.pipe(peer).pipe(socket);
+    });
+    upstream.end();
+}
 
 
 
