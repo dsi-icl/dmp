@@ -1,5 +1,3 @@
-const { utils: { getProjects } } = require('@commitlint/config-nx-scopes');
-
 module.exports = {
     extends: [
         '@commitlint/config-conventional',
@@ -7,10 +5,11 @@ module.exports = {
     ],
     rules: {
         'scope-enum': async (ctx) => {
+            const { default: nxScopes } = await import('@commitlint/config-nx-scopes');
             const projectFilter = ({ name }) =>
                 !name.includes('e2e');
             const projectNames = new Set();
-            (await getProjects(ctx, projectFilter))
+            nxScopes.utils.getProjects(ctx, projectFilter)
                 .forEach(element => {
                     projectNames.add(element);
                     projectNames.add(element.replaceAll('itmat-', ''));
