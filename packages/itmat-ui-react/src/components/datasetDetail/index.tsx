@@ -1,5 +1,5 @@
 import { FunctionComponent } from 'react';
-import { NavLink, Route, Routes, useParams, Navigate } from 'react-router-dom';
+import { generatePath, NavLink, Route, Routes, useParams, Navigate } from 'react-router-dom';
 import { enumUserTypes } from '@itmat-broker/itmat-types';
 import LoadSpinner from '../reusable/loadSpinner';
 import css from './projectPage.module.css';
@@ -12,6 +12,7 @@ export const DatasetDetailPage: FunctionComponent = () => {
     const { studyId } = useParams();
     if (!studyId)
         return <LoadSpinner />;
+    const datasetPath = generatePath('/datasets/:studyId', { studyId });
     const getStudy = trpc.study.getStudies.useQuery({ studyId });
     const whoAmI = trpc.user.whoAmI.useQuery();
 
@@ -34,13 +35,13 @@ export const DatasetDetailPage: FunctionComponent = () => {
                     whoAmI.isLoading ? <LoadSpinner /> :
                         whoAmI.data?.type === enumUserTypes.ADMIN ? (
                             <>
-                                <NavLink to='config' className={({ isActive }) => isActive ? css.active : undefined}>CONFIG</NavLink>
-                                <NavLink to='dashboard' className={({ isActive }) => isActive ? css.active : undefined}>DASHBOARD</NavLink>
-                                <NavLink to='files' className={({ isActive }) => isActive ? css.active : undefined}>FILES REPOSITORY</NavLink>
-                                <NavLink to='admin' className={({ isActive }) => isActive ? css.active : undefined}>ADMINISTRATION</NavLink>
+                                <NavLink to={`${datasetPath}/config`} className={({ isActive }) => isActive ? css.active : undefined}>CONFIG</NavLink>
+                                <NavLink to={`${datasetPath}/dashboard`} className={({ isActive }) => isActive ? css.active : undefined}>DASHBOARD</NavLink>
+                                <NavLink to={`${datasetPath}/files`} className={({ isActive }) => isActive ? css.active : undefined}>FILES REPOSITORY</NavLink>
+                                <NavLink to={`${datasetPath}/admin`} className={({ isActive }) => isActive ? css.active : undefined}>ADMINISTRATION</NavLink>
                             </>
                         ) : (
-                            <NavLink to={'files'} className={({ isActive }) => isActive ? css.active : undefined}>FILES REPOSITORY</NavLink>
+                            <NavLink to={`${datasetPath}/files`} className={({ isActive }) => isActive ? css.active : undefined}>FILES REPOSITORY</NavLink>
                         )
                 }
             </div >
@@ -51,7 +52,7 @@ export const DatasetDetailPage: FunctionComponent = () => {
                 <Route path='dashboard' element={<DashboardTabContent study={getStudy.data[0]} />} />
                 <Route path='files' element={<FileRepositoryTabContent study={getStudy.data[0]} />} />
                 <Route path='admin' element={<AdminTabContent />} />
-                <Route path='*' element={<Navigate to='dashboard' />} />
+                <Route path='*' element={<Navigate to={`${datasetPath}/dashboard`} />} />
             </Routes>
         </div >
     </div >;

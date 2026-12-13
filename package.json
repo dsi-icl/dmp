@@ -158,7 +158,7 @@
         "react-dropzone": "14.3.8",
         "react-helmet-async": "2.0.5",
         "react-highlight-words": "0.21.0",
-        "react-router-dom": "6.30.0",
+        "react-router-dom": "7.18.7",
         "react-spinners": "0.15.0",
         "regenerator-runtime": "0.14.1",
         "sanitize-filename": "1.6.3",
