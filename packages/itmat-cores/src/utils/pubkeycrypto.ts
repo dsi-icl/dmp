@@ -40,7 +40,7 @@ export function reGenPkfromSk(privateKey: string, passphrase = 'idea-fast'): str
             format: 'pem',
             type: 'spki'
         });
-        return reGenPk.toString('base64');
+        return reGenPk.toString();
     }
     catch (err) {
         return err instanceof Error ? err.message : String(err);
