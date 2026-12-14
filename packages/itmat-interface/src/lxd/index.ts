@@ -207,21 +207,18 @@ export async function proxyJupyterUpgrade(req: http.IncomingMessage, socket: net
 
 
 
-// Enhanced ProxyCache interface with lastUsed timestamp
-interface ProxyCache {
-    [instance_id: string]: {
-        proxy: httpProxy;
-        ip: string;
-        port: number;
-        lastUsed: number; // timestamp when last used
-    };
+interface ProxyCacheEntry {
+    proxy: httpProxy;
+    ip: string;
+    port: number;
+    lastUsed: number;
 }
 
 // How long a proxy should remain cached without being used (30 minutes)
 const PROXY_CACHE_TTL = 30 * 60 * 1000;
 
-const proxyCache: ProxyCache = {};
-const vncProxyCache: ProxyCache = {};
+const proxyCache = new Map<string, ProxyCacheEntry>();
+const vncProxyCache = new Map<string, ProxyCacheEntry>();
 
 // Track our cleanup interval ID to prevent duplicate intervals
 let cleanupIntervalId: NodeJS.Timeout | null = null;
@@ -234,21 +231,21 @@ function cleanupProxyCaches() {
     const now = Date.now();
 
     // Clean HTTP proxy cache
-    Object.entries(proxyCache).forEach(([instanceId, cacheEntry]) => {
+    proxyCache.forEach((cacheEntry, instanceId) => {
         if (now - cacheEntry.lastUsed > PROXY_CACHE_TTL) {
             Logger.log(`Cleaning up stale proxy cache for instance ${instanceId}`);
             // Close the proxy to clean up any open connections
             cacheEntry.proxy.close();
-            delete proxyCache[instanceId];
+            proxyCache.delete(instanceId);
         }
     });
 
     // Clean VNC proxy cache
-    Object.entries(vncProxyCache).forEach(([instanceId, cacheEntry]) => {
+    vncProxyCache.forEach((cacheEntry, instanceId) => {
         if (now - cacheEntry.lastUsed > PROXY_CACHE_TTL) {
             Logger.log(`Cleaning up stale VNC proxy cache for instance ${instanceId}`);
             cacheEntry.proxy.close();
-            delete vncProxyCache[instanceId];
+            vncProxyCache.delete(instanceId);
         }
     });
 }
@@ -278,25 +275,16 @@ export function stopProxyCacheCleanup() {
         Logger.log('Proxy cache cleanup interval stopped');
 
         // Close all active proxies
-        Object.entries(proxyCache).forEach(([instanceId, entry]) => {
+        proxyCache.forEach((entry, instanceId) => {
             entry.proxy.close();
             Logger.log(`Closed Jupyter proxy for ${instanceId} on shutdown`);
         });
 
-        Object.entries(vncProxyCache).forEach(([instanceId, entry]) => {
+        vncProxyCache.forEach((entry, instanceId) => {
             entry.proxy.close();
             Logger.log(`Closed VNC proxy for ${instanceId} on shutdown`);
         });
     }
-}
-
-// Helper functions to update cache entries with current timestamp
-function updateProxyCache(instanceId: string, proxy: httpProxy, ip: string, port: number) {
-    proxyCache[instanceId] = { proxy, ip, port, lastUsed: Date.now() };
-}
-
-function updateVncProxyCache(instanceId: string, proxy: httpProxy, ip: string, port: number) {
-    vncProxyCache[instanceId] = { proxy, ip, port, lastUsed: Date.now() };
 }
 
 // Verify if the user has access to the specified instance
@@ -379,7 +367,8 @@ export const jupyterProxyMiddleware = async (req: Request & { user?: { id: strin
 
     try {
         // Retrieve the instance-specific target if not already cached
-        if (!proxyCache[instance_id]) {
+        let entry = proxyCache.get(instance_id);
+        if (!entry) {
             const { ip, port } = await getInstanceTarget(instance_id, instanceCore, req.user?.id);
             if (!ip) {
                 throw new Error(`Could not determine IP for instance ${instance_id}`);
@@ -439,18 +428,14 @@ export const jupyterProxyMiddleware = async (req: Request & { user?: { id: strin
                 }
             });
 
-            // Store in cache with timestamp using helper function
-            updateProxyCache(instance_id, proxy, ip, port);
-
-            // Make sure cleanup is initialized
+            entry = { proxy, ip, port, lastUsed: Date.now() };
+            proxyCache.set(instance_id, entry);
             initializeProxyCacheCleanup();
         } else {
-            // Update the lastUsed timestamp
-            proxyCache[instance_id].lastUsed = Date.now();
+            entry.lastUsed = Date.now();
         }
 
-        // Handle the request
-        proxyCache[instance_id].proxy.web(req, res);
+        entry.proxy.web(req, res);
         return; // Add explicit return for consistency with vncProxyMiddleware
     } catch (error) {
         Logger.error(`Jupyter proxy error: ${JSON.stringify(error)}`);
@@ -491,7 +476,8 @@ export const vncProxyMiddleware = async (
 
     try {
         // Get or create proxy instance
-        if (!vncProxyCache[instance_id]) {
+        let entry = vncProxyCache.get(instance_id);
+        if (!entry) {
             const { ip, port } = await getInstanceTarget(instance_id, instanceCore, req.user?.id);
             if (!ip) {
                 throw new Error(`Could not determine IP for instance ${instance_id}`);
@@ -548,18 +534,14 @@ export const vncProxyMiddleware = async (
                 }
             });
 
-            // Store with timestamp using helper function
-            updateVncProxyCache(instance_id, proxy, ip, port);
-
-            // Make sure cleanup is initialized
+            entry = { proxy, ip, port, lastUsed: Date.now() };
+            vncProxyCache.set(instance_id, entry);
             initializeProxyCacheCleanup();
         } else {
-            // Update timestamp on use
-            vncProxyCache[instance_id].lastUsed = Date.now();
+            entry.lastUsed = Date.now();
         }
 
-        // Handle the request
-        vncProxyCache[instance_id].proxy.web(req, res);
+        entry.proxy.web(req, res);
         return;
     } catch (error) {
         Logger.error(`VNC proxy error: ${error}`);
@@ -575,15 +557,17 @@ export const vncProxyMiddleware = async (
  * Function to explicitly clear caches when instances are terminated
  */
 export function clearProxyCacheForInstance(instanceId: string): void {
-    if (proxyCache[instanceId]) {
-        proxyCache[instanceId].proxy.close();
-        delete proxyCache[instanceId];
+    const jupyter = proxyCache.get(instanceId);
+    if (jupyter) {
+        jupyter.proxy.close();
+        proxyCache.delete(instanceId);
         Logger.log(`Explicitly cleared Jupyter proxy cache for instance ${instanceId}`);
     }
 
-    if (vncProxyCache[instanceId]) {
-        vncProxyCache[instanceId].proxy.close();
-        delete vncProxyCache[instanceId];
+    const vnc = vncProxyCache.get(instanceId);
+    if (vnc) {
+        vnc.proxy.close();
+        vncProxyCache.delete(instanceId);
         Logger.log(`Explicitly cleared VNC proxy cache for instance ${instanceId}`);
     }
 }

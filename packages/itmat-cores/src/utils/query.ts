@@ -103,7 +103,7 @@ export function dataStandardization(study: IStudy, fields: IField[], data: IGrou
 
 
 export function standardize(study: IStudy, fields: IField[], data: IGroupedData, standardizations: IStandardization[]) {
-    const records = {};
+    const records: StandardizedRecords = Object.create(null);
     const mergedFields: IField[] = [...fields];
     const seqNumMap: Map<string, number> = new Map();
     for (const field of mergedFields) {
@@ -137,7 +137,7 @@ export function standardize(study: IStudy, fields: IField[], data: IGroupedData,
                 if (data[subjectId][visitId][field.fieldId] === null || data[subjectId][visitId][field.fieldId] === undefined) {
                     continue;
                 }
-                const dataClip: Record<string, unknown> = {};
+                const dataClip: StandardizedRow = Object.create(null);
                 let isSkip = false;
                 if (!standardization.stdRules) {
                     continue;
@@ -247,38 +247,17 @@ export function standardize(study: IStudy, fields: IField[], data: IGroupedData,
                         }
                     }
                 }
-                if (isSkip) {
+                if (isSkip || !standardization.path?.length) {
                     continue;
                 }
-                // deal with join
-                if (standardization.path) {
-                    let pointer = insertInObj(records, standardization.path, undefined, true, subjectId, visitId);
-                    if (pointer === undefined) {
-                        pointer = insertInObj(records, standardization.path, [], true, subjectId, visitId);
-                    }
-                    if (standardization.joinByKeys && standardization.joinByKeys.length > 0) {
-                        let isSame = true;
-                        for (let i = 0; i < pointer.length; i++) {
-                            isSame = true;
-                            for (let j = 0; j < standardization.joinByKeys.length; j++) {
-                                if (pointer[i][standardization.joinByKeys[j]] !== dataClip[standardization.joinByKeys[j]]) {
-                                    isSame = false;
-                                    break;
-                                }
-                            }
-                            if (isSame) {
-                                pointer[i] = { ...dataClip, ...pointer[i] };
-                                break;
-                            }
-                        }
-                        if (isSame && pointer.length !== 0) {
-                            insertInObj(records, standardization.path, pointer, true, subjectId, visitId);
-                        } else {
-                            insertInObj(records, standardization.path, dataClip, false, subjectId, visitId);
-                        }
-                    } else {
-                        insertInObj(records, standardization.path, dataClip, false, subjectId, visitId);
-                    }
+                const rows = getStandardizedRows(records, standardization.path, subjectId, visitId);
+                const keys = standardization.joinByKeys;
+                const index = keys?.length ? rows.findIndex(row => keys.every(key => row[key] === dataClip[key])) : -1;
+                if (index === -1) {
+                    rows.push(dataClip);
+                } else {
+                    // Preserve the first row's values when joined fields overlap.
+                    rows[index] = Object.assign(dataClip, rows[index]);
                 }
             }
         }
@@ -296,7 +275,7 @@ export function dataGrouping(data: IGroupedData, format: string) {
                 data: unknown[]
             }
         }
-    } = {};
+    } = Object.create(null);
     for (const subjectId of Object.keys(data)) {
         for (const visitId of Object.keys(data[subjectId])) {
             for (const fieldId of Object.keys(data[subjectId][visitId])) {
@@ -304,7 +283,7 @@ export function dataGrouping(data: IGroupedData, format: string) {
                     continue;
                 } else {
                     if (joinedData[fieldId] === undefined) {
-                        joinedData[fieldId] = {};
+                        joinedData[fieldId] = Object.create(null);
                     }
                     if (joinedData[fieldId][visitId] === undefined) {
                         joinedData[fieldId][visitId] = {
@@ -341,36 +320,27 @@ function incHelper(map: Map<string, number>, levels: string[], subjectId: string
     return map.get(key) || 0;
 }
 
-// recursively create object structures, return the last pointer
-function insertInObj(obj, levels: string[], lastValue: unknown, join: boolean, subjectId: string, visitId: string) {
-    let pointer = obj;
+type StandardizedRow = Record<string, unknown>;
+interface StandardizedRecords {
+    [key: string]: StandardizedRecords | StandardizedRow[];
+}
+
+function getStandardizedRows(records: StandardizedRecords, levels: string[], subjectId: string, visitId: string): StandardizedRow[] {
+    let pointer = records;
     for (let i = 0; i < levels.length; i++) {
-        let modifiedLevel = levels[i];
-        if (levels[i] === 'm_subjectId') {
-            modifiedLevel = subjectId;
-        } else if (levels[i] === 'm_visitId') {
-            modifiedLevel = visitId;
-        }
-        if (i === levels.length - 1) {
-            if (lastValue) {
-                if (Array.isArray(pointer[modifiedLevel])) {
-                    if (join) {
-                        pointer[modifiedLevel] = lastValue;
-                    } else {
-                        pointer[modifiedLevel].push(lastValue);
-                    }
-                } else {
-                    pointer[modifiedLevel] = lastValue;
-                }
+        const level = levels[i];
+        const key = level === 'm_subjectId' ? subjectId : level === 'm_visitId' ? visitId : level;
+        const last = i === levels.length - 1;
+        // All dictionaries have no prototype, so every path segment is a literal data key.
+        const child = pointer[key] ??= last ? [] : Object.create(null);
+        if (Array.isArray(child)) {
+            if (last) {
+                return child;
             }
-            pointer = pointer[modifiedLevel];
             break;
         }
-        if (pointer[modifiedLevel] === undefined) {
-            pointer[modifiedLevel] = {};
-        }
-        pointer = pointer[modifiedLevel];
+        pointer = child;
     }
-    return pointer;
+    throw new Error('Conflicting standardization paths.');
 }
 
