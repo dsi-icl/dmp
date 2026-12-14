@@ -17,11 +17,19 @@
     "dependencies": {
         "bcrypt": "6.0.0",
         "compression": "1.8.2",
+        "decode-uri-component": "file:./minio-decoder",
         "express": "4.22.3",
         "express-rate-limit": "7.5.0",
         "isobject": "4.0.0",
         "minio": "8.0.7",
         "mongodb": "7.9.1",
         "sanitize-filename": "1.6.3"
+    },
+    "overrides": {
+        "minio": {
+            "query-string": {
+                "decode-uri-component": "$decode-uri-component"
+            }
+        }
     }
 }
