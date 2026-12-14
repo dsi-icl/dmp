@@ -143,7 +143,7 @@
         "lint-staged": "15.4.3",
         "localforage": "^1.10.0",
         "lodash-es": "4.18.1",
-        "minio": "8.0.4",
+        "minio": "8.0.7",
         "mongodb": "7.9.1",
         "multer": "2.5.0",
         "node-fetch": "2.7.0",
