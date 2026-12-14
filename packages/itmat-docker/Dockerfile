@@ -9,6 +9,7 @@ WORKDIR /itmat-base
 COPY ./packages/itmat-docker/package.json ./
 COPY ./packages/itmat-docker/.npmrc ./
 COPY ./packages/itmat-docker/minio-decoder ./minio-decoder
+COPY ./packages/itmat-docker/minio-jsonl ./minio-jsonl
 
 RUN npm install --omit=dev --legacy-peer-deps
 RUN mkdir ./config

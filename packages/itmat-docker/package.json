@@ -23,13 +23,15 @@
         "isobject": "4.0.0",
         "minio": "8.0.7",
         "mongodb": "7.9.1",
-        "sanitize-filename": "1.6.3"
+        "sanitize-filename": "1.6.3",
+        "stream-json": "file:./minio-jsonl"
     },
     "overrides": {
         "minio": {
             "query-string": {
                 "decode-uri-component": "$decode-uri-component"
-            }
+            },
+            "stream-json": "$stream-json"
         }
     }
 }
