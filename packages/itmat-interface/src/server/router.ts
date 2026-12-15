@@ -42,27 +42,18 @@ export class Router {
         this.app.use(express.urlencoded({ extended: true }));
 
         this.app.use((req, res, next) => {
-            db.collections.configs_collection.findOne({
-                type: enumConfigType.SYSTEMCONFIG
-            })
-                .then(async () => {
-                    const availablePaths: string[] = (await db.collections.domains_collection.find({ 'life.deletedTime': null }).toArray()).map(el => el.domainPath);
-                    // Use a regular expression to match the first path segment after the initial '/'
-                    const pathMatch = req.url.match(/^\/([^/]+)/);
-                    // If there's a match and it's one of the known base paths, remove it from req.url
-                    if (pathMatch && availablePaths.includes(pathMatch[1])) {
-                        // Remove the matched segment from req.url
-                        req.url = req.url.substring(pathMatch[0].length);
-                        // Handle the special case where req.url becomes empty, which should default to '/'
-                        if (req.url === '') {
-                            req.url = '/';
-                        }
-                    }
-                    next();
-                })
-                .catch(err => {
-                    next(err);
-                });
+            const pathMatch = req.url.match(/^\/([^/]+)/);
+            if (!pathMatch) return next();
+
+            db.collections.domains_collection.findOne(
+                { 'domainPath': pathMatch[1], 'life.deletedTime': null },
+                { projection: { _id: 1 } }
+            ).then(domain => {
+                if (domain) {
+                    req.url = req.url.substring(pathMatch[0].length) || '/';
+                }
+                next();
+            }).catch(next);
         });
 
         this.app.set('trust proxy', 1);
