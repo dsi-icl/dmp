@@ -1,0 +1,100 @@
+/** @jest-environment node */
+import { MongoClient } from 'mongodb';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { ObjectStore } from '@itmat-broker/itmat-commons';
+import { enumConfigType, enumDataTypes, IUserWithoutToken } from '@itmat-broker/itmat-types';
+import { DataCore } from '../src/coreFunc/dataCore';
+import { FileCore } from '../src/coreFunc/fileCore';
+import { PermissionCore } from '../src/coreFunc/permissionCore';
+import { DataTransformationCore } from '../src/coreFunc/transformationCore';
+import { UtilsCore } from '../src/coreFunc/utilsCore';
+import type { DBType } from '../src/database/database';
+
+let server: MongoMemoryServer;
+let client: MongoClient;
+let core: DataCore;
+const requester = { id: 'reader' } as IUserWithoutToken;
+const reads: string[] = [];
+const uploaderQueries: { filter: unknown; projection: unknown }[] = [];
+
+beforeAll(async () => {
+    server = await MongoMemoryServer.create();
+    client = await MongoClient.connect(server.getUri(), { monitorCommands: true });
+    const database = client.db();
+    const db = { collections: {
+        roles_collection: database.collection('roles'),
+        studies_collection: database.collection('studies'),
+        configs_collection: database.collection('configs'),
+        field_dictionary_collection: database.collection('fields'),
+        data_collection: database.collection('data'),
+        files_collection: database.collection('files'),
+        users_collection: database.collection('users')
+    } } as unknown as DBType;
+    const store = new ObjectStore();
+    const utils = new UtilsCore();
+    core = new DataCore(db, store, new FileCore(db, store), new PermissionCore(db), utils, new DataTransformationCore(utils));
+
+    const studyId = 'study';
+    const life = { createdTime: 1, createdUser: 'owner', deletedTime: null };
+    await database.collection('studies').insertOne({ id: studyId, life, currentDataVersion: -1, dataVersions: [] });
+    await database.collection('configs').insertOne({ key: studyId, type: enumConfigType.STUDYCONFIG });
+    await database.collection('roles').insertOne({
+        studyId, life, users: [requester.id],
+        dataPermissions: [{ fields: ['^visible'], permission: 4, includeUnVersioned: true }]
+    });
+    for (const [fieldId, dataVersion, createdUser] of [
+        ['visible', null, 'owner'], ['visible', 'v1', 'missing'], ['hidden', null, 'other'], ['visibleNumber', null, 'other']
+    ]) {
+        const id = fieldId + '-' + dataVersion;
+        const dataType = fieldId === 'visibleNumber' ? enumDataTypes.INTEGER : enumDataTypes.FILE;
+        await database.collection('fields').insertOne({ studyId, fieldId, dataVersion, dataType, life });
+        await database.collection('data').insertOne({ studyId, fieldId, dataVersion, value: id, life });
+        await database.collection('files').insertOne({ id, life: { ...life, createdUser } });
+    }
+    await database.collection('users').insertMany([
+        { id: 'owner', firstname: 'File', lastname: 'Owner' },
+        { id: 'other', firstname: 'Other', lastname: 'User' }
+    ]);
+
+    client.on('commandStarted', ({ commandName, command }) => {
+        if (commandName === 'find' || commandName === 'aggregate') reads.push(command[commandName]);
+        if (command['find'] === 'users') uploaderQueries.push({ filter: command['filter'], projection: command['projection'] });
+    });
+});
+
+beforeEach(() => {
+    reads.length = 0;
+    uploaderQueries.length = 0;
+});
+
+afterAll(async () => {
+    await client?.close();
+    await server?.stop();
+});
+
+test('reads metadata once and looks up only the visible file uploader', async () => {
+    const files = await core.getStudyFiles(requester, 'study', undefined, undefined, true);
+    expect(files).toMatchObject([{ id: 'visible-null', life: { createdUser: 'File Owner' } }]);
+    expect(reads.sort()).toEqual(['configs', 'data', 'fields', 'files', 'roles', 'studies', 'users']);
+    expect(uploaderQueries).toEqual([{
+        filter: { id: { $in: ['owner'] } },
+        projection: { _id: 0, id: 1, firstname: 1, lastname: 1 }
+    }]);
+});
+
+test('keeps version and field restrictions, falling back to the ID for a missing uploader', async () => {
+    const files = await core.getStudyFiles(requester, 'study', ['visible', 'hidden'], 'v1', true);
+    expect(files).toMatchObject([{ id: 'visible-v1', life: { createdUser: 'missing' } }]);
+});
+
+test('does not load files or uploaders if no selected file field is visible', async () => {
+    expect(await core.getStudyFiles(requester, 'study', ['hidden', 'visibleNumber'], null, true)).toEqual([]);
+    expect(reads.sort()).toEqual(['configs', 'fields', 'roles', 'studies']);
+});
+
+test('skips user lookups for raw files and checks roles again for the next request', async () => {
+    const files = await core.getStudyFiles(requester, 'study');
+    expect(files).toMatchObject([{ id: 'visible-null', life: { createdUser: 'owner' } }]);
+    expect(uploaderQueries).toHaveLength(0);
+    await expect(core.getStudyFiles({ ...requester, id: 'other' }, 'study')).rejects.toThrow();
+});
