@@ -136,7 +136,7 @@
         "express-rate-limit": "7.5.0",
         "express-session": "1.18.2",
         "fs-extra": "11.3.0",
-        "hi-base32": "0.5.1",
+        "hi-base32": "0.7.0",
         "http-proxy-middleware": "3.0.11",
         "https-browserify": "1.0.0",
         "json-bigint-patch": "0.0.8",
