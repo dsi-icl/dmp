@@ -88,6 +88,52 @@ if (global.hasMinio) {
         await db.collections.domains_collection.insertOne(test_domain);
     });
 
+    describe('Domain prefix routing', () => {
+        const routed = jest.fn();
+
+        beforeAll(() => {
+            app.get('*', (req, res) => {
+                routed(req.url);
+                res.sendStatus(204);
+            });
+        });
+
+        afterEach(() => {
+            routed.mockClear();
+        });
+
+        test.each([
+            ['/', '/'],
+            ['/test_domain', '/'],
+            ['/test_domain/files?limit=5', '/files?limit=5'],
+            ['/test_domain_extra/files', '/test_domain_extra/files']
+        ])('routes %s without loading the system config or listing domains', async (url, expected) => {
+            const configLookup = jest.spyOn(db.collections.configs_collection, 'findOne');
+            const domainLookup = jest.spyOn(db.collections.domains_collection, 'findOne');
+            try {
+                await request(app).get(url).expect(204);
+                expect(routed).toHaveBeenCalledWith(expected);
+                expect(configLookup).not.toHaveBeenCalled();
+                expect(domainLookup).toHaveBeenCalledTimes(url === '/' ? 0 : 1);
+                if (url !== '/') {
+                    expect(domainLookup).toHaveBeenCalledWith(
+                        { 'domainPath': url.split('/')[1], 'life.deletedTime': null },
+                        { projection: { _id: 1 } }
+                    );
+                }
+            } finally {
+                configLookup.mockRestore();
+                domainLookup.mockRestore();
+            }
+        });
+
+        test('leaves a deleted domain prefix intact', async () => {
+            await db.collections.domains_collection.updateOne({ id: test_domain.id }, { $set: { 'life.deletedTime': Date.now() } });
+            await request(app).get('/test_domain/files').expect(204);
+            expect(routed).toHaveBeenCalledWith('/test_domain/files');
+        });
+    });
+
     describe('tRPC domain APIs', () => {
         test('Get domains (admin)', async () => {
             // query API
