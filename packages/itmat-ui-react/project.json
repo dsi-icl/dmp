@@ -6,83 +6,55 @@
     "tags": [],
     "targets": {
         "build": {
-            "executor": "@nx/webpack:webpack",
+            "executor": "nx:run-commands",
             "outputs": [
-                "{options.outputPath}"
+                "{workspaceRoot}/dist/{projectRoot}"
             ],
             "defaultConfiguration": "production",
             "options": {
-                "compiler": "swc",
-                "outputPath": "dist/packages/itmat-ui-react",
-                "index": "packages/itmat-ui-react/src/index.html",
-                "baseHref": "/",
-                "main": "packages/itmat-ui-react/src/index.tsx",
-                "polyfills": "packages/itmat-ui-react/src/polyfills.ts",
-                "tsConfig": "packages/itmat-ui-react/tsconfig.app.json",
-                "assets": [
-                    "packages/itmat-ui-react/src/assets"
-                ],
-                "styles": [
-                    "packages/itmat-ui-react/src/styles.css"
-                ],
-                "scripts": [],
-                "webpackConfig": "packages/itmat-ui-react/webpack.config.cjs"
+                "cwd": "packages/itmat-ui-react",
+                "command": "webpack-cli build",
+                "forwardAllArgs": false
             },
             "configurations": {
                 "development": {
-                    "extractLicenses": false,
-                    "optimization": false,
-                    "sourceMap": true,
-                    "vendorChunk": true
+                    "env": {
+                        "NODE_ENV": "development"
+                    }
                 },
                 "production": {
-                    "fileReplacements": [
-                        {
-                            "replace": "packages/itmat-ui-react/src/environments/environment.ts",
-                            "with": "packages/itmat-ui-react/src/environments/environment.prod.ts"
-                        }
-                    ],
-                    "optimization": true,
-                    "outputHashing": "all",
-                    "sourceMap": false,
-                    "namedChunks": false,
-                    "extractLicenses": true,
-                    "vendorChunk": false
+                    "env": {
+                        "NODE_ENV": "production"
+                    }
                 }
             }
         },
         "serve": {
-            "executor": "@nx/webpack:dev-server",
+            "executor": "nx:run-commands",
+            "continuous": true,
             "defaultConfiguration": "development",
             "options": {
-                "buildTarget": "itmat-ui-react:build",
-                "hmr": true,
-                "proxyConfig": "packages/itmat-ui-react/proxy.conf.js"
+                "cwd": "packages/itmat-ui-react",
+                "command": "webpack-cli serve"
             },
             "configurations": {
                 "development": {
-                    "buildTarget": "itmat-ui-react:build:development"
+                    "env": {
+                        "NODE_ENV": "development"
+                    }
                 },
                 "production": {
-                    "buildTarget": "itmat-ui-react:build:production",
-                    "hmr": false
+                    "env": {
+                        "NODE_ENV": "production"
+                    }
                 }
             }
         },
         "lint": {
-            "executor": "@nx/eslint:lint",
-            "outputs": [
-                "{options.outputFile}"
-            ]
+            "executor": "nx:run-commands"
         },
         "test": {
-            "executor": "@nx/jest:jest",
-            "outputs": [
-                "{workspaceRoot}/coverage/packages/itmat-ui-react"
-            ],
-            "options": {
-                "jestConfig": "packages/itmat-ui-react/jest.config.ts"
-            }
+            "executor": "nx:run-commands"
         }
     }
 }

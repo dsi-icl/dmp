@@ -6,30 +6,26 @@
     "tags": [],
     "targets": {
         "build": {
-            "executor": "@nx/webpack:webpack",
+            "executor": "nx:run-commands",
             "outputs": [
-                "{options.outputPath}"
+                "{workspaceRoot}/dist/{projectRoot}"
             ],
+            "defaultConfiguration": "development",
             "options": {
-                "target": "node",
-                "compiler": "tsc",
-                "outputPath": "dist/packages/itmat-job-executor",
-                "main": "packages/itmat-job-executor/src/index.ts",
-                "tsConfig": "packages/itmat-job-executor/tsconfig.app.json",
-                "assets": [],
-                "webpackConfig": "packages/itmat-job-executor/webpack.config.cjs"
+                "cwd": "packages/itmat-job-executor",
+                "command": "webpack-cli build",
+                "forwardAllArgs": false
             },
             "configurations": {
+                "development": {
+                    "env": {
+                        "NODE_ENV": "development"
+                    }
+                },
                 "production": {
-                    "optimization": true,
-                    "extractLicenses": true,
-                    "inspect": false,
-                    "fileReplacements": [
-                        {
-                            "replace": "packages/itmat-job-executor/src/environments/environment.ts",
-                            "with": "packages/itmat-job-executor/src/environments/environment.prod.ts"
-                        }
-                    ]
+                    "env": {
+                        "NODE_ENV": "production"
+                    }
                 }
             }
         },
@@ -46,19 +42,10 @@
             }
         },
         "lint": {
-            "executor": "@nx/eslint:lint",
-            "outputs": [
-                "{options.outputFile}"
-            ]
+            "executor": "nx:run-commands"
         },
         "test": {
-            "executor": "@nx/jest:jest",
-            "outputs": [
-                "{workspaceRoot}/coverage/packages/itmat-job-executor"
-            ],
-            "options": {
-                "jestConfig": "packages/itmat-job-executor/jest.config.ts"
-            }
+            "executor": "nx:run-commands"
         }
     }
 }

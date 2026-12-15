@@ -92,6 +92,9 @@ jest.mock('@simplewebauthn/server', () => ({
 
 
 import { LxdManager, UserCore } from '@itmat-broker/itmat-cores';
+import { stopProxyCacheCleanup } from '../src/lxd';
+
+afterAll(stopProxyCacheCleanup);
 
 // Stub out the LXD client initialization to bypass certificate parsing for tests
 jest.spyOn(LxdManager.prototype as LxdManager, 'initializeLXDClient').mockResolvedValue(undefined);

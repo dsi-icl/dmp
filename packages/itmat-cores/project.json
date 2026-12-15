@@ -25,19 +25,10 @@
             }
         },
         "lint": {
-            "executor": "@nx/eslint:lint",
-            "outputs": [
-                "{options.outputFile}"
-            ]
+            "executor": "nx:run-commands"
         },
         "test": {
-            "executor": "@nx/jest:jest",
-            "outputs": [
-                "{workspaceRoot}/coverage/packages/itmat-cores"
-            ],
-            "options": {
-                "jestConfig": "packages/itmat-cores/jest.config.ts"
-            }
+            "executor": "nx:run-commands"
         }
     }
 }
