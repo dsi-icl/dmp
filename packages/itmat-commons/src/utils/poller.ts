@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type * as mongodb from 'mongodb';
 import { enumJobHistoryStatus, enumJobStatus, IJob, IJobPollerConfig, IJobSchedulerConfig, IJobActionReturn } from '@itmat-broker/itmat-types';
 import { Logger } from './logger';
+
+const CLAIM_DURATION_MS = 5 * 60 * 1000;
 
 export class JobPoller {
     private intervalObj?: NodeJS.Timer;
@@ -33,85 +36,55 @@ export class JobPoller {
 
     public setInterval(): void {
         this.intervalObj = setInterval(() => {
-            void this.checkForJobs(this.jobSchedulerConfig); // Wrap the async call
+            void this.checkForJobs().catch(err => Logger.error(`${this.identity} Error polling jobs: ${err}`));
         }, this.pollingInterval);
     }
 
-    private async checkForJobs(config: IJobSchedulerConfig){
-        let job: IJob | null;
-        try {
-            // implement the scheduler here
-            job = await this.jobScheduler.findNextJob();
-        } catch (err) {
-            Logger.error(`${this.identity} Errored picking up a job: ${err}`);
+    public async checkForJobs() {
+        const job = await this.jobScheduler.findNextJob();
+        if (!job?.claim) {
             return;
         }
-        if (job) {
-            // update log status
-            const setObj: mongodb.UpdateFilter<IJob> = {};
-            try {
 
-                const result = await this.action(job);
-                // Logger.log(`[JOB] Job Execution finished: ${new Date((Date.now())).toISOString()}, ${JSON.stringify(result?.error)}, ${JSON.stringify(result)}`);
+        const { jobCollection, jobSchedulerConfig } = this;
+        const owner = { '_id': job._id, 'status': enumJobStatus.PENDING, 'claim.id': job.claim.id };
+        // Keep long-running actions claimed, but allow recovery if the worker stops.
+        const renewal = setInterval(() => {
+            void jobCollection.updateOne(owner, {
+                $max: { 'claim.expiresAt': Date.now() + CLAIM_DURATION_MS }
+            }).catch(err => Logger.error(`Failed to renew job ${job.id}: ${err}`));
+        }, CLAIM_DURATION_MS / 3);
 
-                if (job.period) {
-                    setObj['status'] = enumJobStatus.PENDING;
-                    setObj['nextExecutionTime'] = Date.now() + job.period;
-                }
-                let newHistoryEntry;
-                if (result) {
-                    if (!result.successful) {
-                        newHistoryEntry = {
-                            time: Date.now(),
-                            status: enumJobHistoryStatus.FAILED,
-                            errors: [result.error]
-                        };
-                        // update the job status to failed if not periodic
-                        // if periodic, keep it pending, else if oneoff, set it to error
-                        setObj['status'] = job.period ? enumJobStatus.PENDING : enumJobStatus.ERROR;
+        let result: IJobActionReturn;
+        try {
+            result = await this.action(job);
+        } catch (error) {
+            result = { successful: false, error };
+        } finally {
+            clearInterval(renewal);
+        }
 
-                        // if the job has failed and  it's not period, counter less than maxAttempts, set the job nextExecutionTime to now + failedJobDelayTime
-                        if (!job.period && job.counter < config.maxAttempts) {
-                            setObj['nextExecutionTime'] = Date.now() + config.failedJobDelayTime;
-                        }
-
-                    } else {
-                        newHistoryEntry = {
-                            time: Date.now(),
-                            status: enumJobHistoryStatus.SUCCESS,
-                            result: result.result ? [result.result] : []
-                        };
-                        // update the job status to success
-                        // numJobStatus.FINISHED if !job.period else enumJobStatus.PENDING;
-                        setObj['status'] = job.period ? enumJobStatus.PENDING : enumJobStatus.FINISHED;
-                    }
-                }
-                setObj['counter'] = job.counter + 1;
-
-                const jobUpdate = await this.jobCollection.findOne({ id: job.id });
-                if (jobUpdate) {
-                    const currentHistory = jobUpdate.history || [];
-                    setObj['history'] = [...currentHistory];
-                    if (newHistoryEntry) {
-                        setObj['history'].push(newHistoryEntry);
-                    }
-                    await this.jobCollection.findOneAndUpdate({ id: job.id }, {
-                        $set: setObj
-                    });
-                }
-            } catch (error) {
-                const currentHistory = job.history || [];
-                setObj['history'] = [...currentHistory, {
-                    time: Date.now(),
-                    status: enumJobHistoryStatus.FAILED,
-                    errors: [error]
-                }];
-                await this.jobCollection.findOneAndUpdate({ id: job.id }, {
-                    $set: setObj
-                });
-
+        const time = Date.now();
+        const next: Partial<IJob> = {};
+        if (job.period !== null) {
+            next.nextExecutionTime = time + job.period;
+        } else {
+            next.status = result.successful ? enumJobStatus.FINISHED : enumJobStatus.ERROR;
+            if (!result.successful && job.counter < jobSchedulerConfig.maxAttempts) {
+                next.nextExecutionTime = time + jobSchedulerConfig.failedJobDelayTime;
             }
         }
+
+        await jobCollection.updateOne(owner, {
+            $set: next,
+            $unset: { claim: '' },
+            $inc: { counter: 1 },
+            $push: {
+                history: result.successful
+                    ? { time, status: enumJobHistoryStatus.SUCCESS, result: result.result ? [result.result] : [] }
+                    : { time, status: enumJobHistoryStatus.FAILED, errors: [result.error] }
+            }
+        });
     }
 }
 
@@ -122,51 +95,30 @@ export class JobScheduler {
     }
 
     public async findNextJob() {
-        let availableJobs = await this.config.jobCollection.find({
-            status: { $in: [enumJobStatus.PENDING] }
-        }).toArray();
-        // we sort jobs based on the config
-        availableJobs = availableJobs.filter(el => {
-            // If the job has a non-null period, it should always be included
-            if (el.period !== null) {
-                return true;
-            }
-            // ERROR jobs are always included
-            if (this.config.reExecuteFailedJobs && el.history.filter(ek => ek.status === enumJobHistoryStatus.FAILED).length > this.config.maxAttempts) {
-                return false;
-            }
-            if (Date.now() < el.nextExecutionTime) {
-                return false;
-            }
-            return true;
-        });
-
-
-        // Sort jobs based on the config
-        availableJobs = availableJobs.sort((a, b) => {
-            if (this.config.usePriority) {
-                if (a.priority !== b.priority) {
-                    return b.priority - a.priority; // Higher priority first
-                } else {
-                    return a.nextExecutionTime - b.nextExecutionTime; // Earlier execution time first
+        const now = Date.now();
+        const filter: mongodb.Filter<IJob> = {
+            status: enumJobStatus.PENDING,
+            nextExecutionTime: { $lte: now },
+            $or: [{ claim: { $exists: false } }, { 'claim.expiresAt': { $lte: now } }]
+        };
+        if (this.config.reExecuteFailedJobs) {
+            const failures = {
+                $filter: {
+                    input: { $ifNull: ['$history', []] },
+                    cond: { $eq: ['$$this.status', enumJobHistoryStatus.FAILED] }
                 }
-            } else {
-                return a.nextExecutionTime - b.nextExecutionTime; // Earlier execution time first
-            }
+            };
+            filter['$expr'] = {
+                $cond: [{ $eq: ['$period', null] }, { $lte: [{ $size: failures }, this.config.maxAttempts] }, true]
+            };
+        }
+
+        // AE checks for PENDING jobs to avoid scheduling duplicate monitors.
+        return this.config.jobCollection.findOneAndUpdate(filter, {
+            $set: { claim: { id: randomUUID(), expiresAt: now + CLAIM_DURATION_MS } }
+        }, {
+            sort: this.config.usePriority ? { priority: -1, nextExecutionTime: 1 } : { nextExecutionTime: 1 },
+            returnDocument: 'after'
         });
-
-
-        const job = availableJobs[0];
-        if (!job) {
-            return null;
-        }
-
-
-        // Update nextExecutionTime for periodic jobs
-        if (job.period !== null) {
-            job.nextExecutionTime = Date.now() + job.period;
-            await this.config.jobCollection.updateOne({ _id: job._id }, { $set: { nextExecutionTime: job.nextExecutionTime, status: enumJobStatus.PENDING } });
-        }
-        return job;
     }
 }
