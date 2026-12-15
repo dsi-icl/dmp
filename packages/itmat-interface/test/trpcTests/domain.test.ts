@@ -89,8 +89,17 @@ if (global.hasMinio) {
     });
 
     describe('Domain prefix routing', () => {
+        const routed = jest.fn();
+
         beforeAll(() => {
-            app.get('*', (req, res) => res.send(req.url));
+            app.get('*', (req, res) => {
+                routed(req.url);
+                res.sendStatus(204);
+            });
+        });
+
+        afterEach(() => {
+            routed.mockClear();
         });
 
         test.each([
@@ -102,7 +111,8 @@ if (global.hasMinio) {
             const configLookup = jest.spyOn(db.collections.configs_collection, 'findOne');
             const domainLookup = jest.spyOn(db.collections.domains_collection, 'findOne');
             try {
-                await request(app).get(url).expect(200, expected);
+                await request(app).get(url).expect(204);
+                expect(routed).toHaveBeenCalledWith(expected);
                 expect(configLookup).not.toHaveBeenCalled();
                 expect(domainLookup).toHaveBeenCalledTimes(url === '/' ? 0 : 1);
                 if (url !== '/') {
@@ -119,7 +129,8 @@ if (global.hasMinio) {
 
         test('leaves a deleted domain prefix intact', async () => {
             await db.collections.domains_collection.updateOne({ id: test_domain.id }, { $set: { 'life.deletedTime': Date.now() } });
-            await request(app).get('/test_domain/files').expect(200, '/test_domain/files');
+            await request(app).get('/test_domain/files').expect(204);
+            expect(routed).toHaveBeenCalledWith('/test_domain/files');
         });
     });
 
