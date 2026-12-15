@@ -6,19 +6,38 @@ import { Logger } from './logger';
 const CLAIM_DURATION_MS = 5 * 60 * 1000;
 
 export class JobPoller {
-    private readonly jobScheduler: JobScheduler;
+    private intervalObj?: NodeJS.Timer;
+    private readonly matchObj: unknown;
 
-    constructor(private readonly config: IJobPollerConfig) {
+    private readonly identity: string;
+    private readonly jobType?: string;
+    private readonly jobCollection: mongodb.Collection<IJob>;
+    private readonly pollingInterval: number;
+    private readonly action: (document: IJob) => Promise<IJobActionReturn>;
+    private readonly jobScheduler: JobScheduler;
+    private readonly jobSchedulerConfig: IJobSchedulerConfig;
+
+    constructor(config: IJobPollerConfig) {
+        this.identity = config.identity;
+        this.jobType = config.jobType;
+        this.jobCollection = config.jobCollection;
+        this.pollingInterval = config.pollingInterval;
+        this.action = config.action;
+        this.setInterval = this.setInterval.bind(this);
+        this.checkForJobs = this.checkForJobs.bind(this);
+
         this.jobScheduler = new JobScheduler({
             ...config.jobSchedulerConfig,
             jobCollection: config.jobCollection
         });
+        this.jobSchedulerConfig = config.jobSchedulerConfig;
+
     }
 
     public setInterval(): void {
-        setInterval(() => {
-            void this.checkForJobs().catch(err => Logger.error(`${this.config.identity} Error polling jobs: ${err}`));
-        }, this.config.pollingInterval);
+        this.intervalObj = setInterval(() => {
+            void this.checkForJobs().catch(err => Logger.error(`${this.identity} Error polling jobs: ${err}`));
+        }, this.pollingInterval);
     }
 
     public async checkForJobs() {
@@ -27,7 +46,7 @@ export class JobPoller {
             return;
         }
 
-        const { jobCollection, jobSchedulerConfig } = this.config;
+        const { jobCollection, jobSchedulerConfig } = this;
         const owner = { '_id': job._id, 'status': enumJobStatus.PENDING, 'claim.id': job.claim.id };
         // Keep long-running actions claimed, but allow recovery if the worker stops.
         const renewal = setInterval(() => {
@@ -38,7 +57,7 @@ export class JobPoller {
 
         let result: IJobActionReturn;
         try {
-            result = await this.config.action(job);
+            result = await this.action(job);
         } catch (error) {
             result = { successful: false, error };
         } finally {
@@ -70,7 +89,10 @@ export class JobPoller {
 }
 
 export class JobScheduler {
-    constructor(private readonly config: Required<IJobSchedulerConfig>) {}
+    private config: Required<IJobSchedulerConfig>;
+    constructor(config: Required<IJobSchedulerConfig>) {
+        this.config = config;
+    }
 
     public async findNextJob() {
         const now = Date.now();
