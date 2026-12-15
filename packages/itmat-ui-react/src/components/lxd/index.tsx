@@ -1,4 +1,4 @@
-import React, { FunctionComponent } from 'react';
+import { FunctionComponent } from 'react';
 import css from './lxd.module.css';
 import LXDInstanceList from './lxd.instance.list';
 // import LXDCommandExecutor from './lxd.instance.terminal';
