@@ -19,12 +19,14 @@ export interface IJob extends IBase {
     history: IJobHistory[]; // by default we will only keep the latest history
     counter: number;
     status: enumJobStatus;
+    claim?: { id: string; expiresAt: number };
 }
 
 export interface IJobHistory {
     time: number;
     status: enumJobHistoryStatus;
-    errors: string[];
+    errors?: unknown[];
+    result?: unknown[];
 }
 
 export enum enumJobType {
