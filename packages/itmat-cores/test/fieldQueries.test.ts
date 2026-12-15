@@ -1,0 +1,128 @@
+/** @jest-environment node */
+import { AggregationCursor, MongoClient } from 'mongodb';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { ObjectStore } from '@itmat-broker/itmat-commons';
+import { enumConfigType, enumDataTypes, IUserWithoutToken } from '@itmat-broker/itmat-types';
+import { DataCore } from '../src/coreFunc/dataCore';
+import { FileCore } from '../src/coreFunc/fileCore';
+import { PermissionCore } from '../src/coreFunc/permissionCore';
+import { DataTransformationCore } from '../src/coreFunc/transformationCore';
+import { UtilsCore } from '../src/coreFunc/utilsCore';
+import type { DBType } from '../src/database/database';
+
+let server: MongoMemoryServer;
+let client: MongoClient;
+let core: DataCore;
+const requester = { id: 'reader' } as IUserWithoutToken;
+const reads: string[] = [];
+
+beforeAll(async () => {
+    server = await MongoMemoryServer.create();
+    client = await MongoClient.connect(server.getUri(), { monitorCommands: true });
+    const database = client.db();
+    const db = { collections: {
+        roles_collection: database.collection('roles'),
+        studies_collection: database.collection('studies'),
+        configs_collection: database.collection('configs'),
+        field_dictionary_collection: database.collection('fields'),
+        data_collection: database.collection('data'),
+        colddata_collection: database.collection('cold')
+    } } as unknown as DBType;
+    const store = new ObjectStore();
+    const utils = new UtilsCore();
+    core = new DataCore(db, store, new FileCore(db, store), new PermissionCore(db), utils, new DataTransformationCore(utils));
+
+    const studyId = 'study';
+    const life = { createdTime: 1, createdUser: 'owner', deletedTime: null };
+    await database.collection('studies').insertOne({ id: studyId, life, currentDataVersion: 0, dataVersions: [{ id: 'v1' }] });
+    await database.collection('configs').insertOne({ key: studyId, type: enumConfigType.STUDYCONFIG });
+    await database.collection('roles').insertOne({
+        studyId, life, users: [requester.id],
+        dataPermissions: [{ fields: ['^visible'], permission: 4, dataProperties: { site: ['^A$'] }, includeUnVersioned: true }]
+    });
+
+    const fieldIds = Array.from({ length: 100 }, (_, i) => 'visible' + i);
+    const fields = [...fieldIds, 'hidden', 'visibleByVisit', 'visibleDeleted', 'visibleSecondVisit', 'visibleOwned'].map(fieldId => ({
+        studyId, fieldId, life, dataVersion: 'v1', dataType: enumDataTypes.INTEGER,
+        properties: fieldId.endsWith('Visit') ? [{ name: 'visit' }] : []
+    }));
+    await database.collection('fields').insertMany(fields);
+    const rows = fields.map(({ fieldId }) => ({
+        studyId, fieldId, life, dataVersion: 'v1', value: 1, properties: { subject: 's', visit: 1, site: 'A' }
+    }));
+    const data = [
+        ...rows,
+        { ...rows[0], fieldId: 'visibleOwned', value: 4, properties: { subject: 's', site: 'B' }, life: { ...life, createdTime: 2, createdUser: requester.id } },
+        { ...rows[0], dataVersion: 'v2', value: 2, life: { ...life, createdTime: 2 } },
+        { ...rows[1], properties: { subject: 's', site: 'B' }, value: 3, life: { ...life, createdTime: 3 } },
+        { ...rows[0], fieldId: 'visibleByVisit', properties: { subject: 's', visit: 2, site: 'A' } },
+        { ...rows[0], fieldId: 'visibleDeleted', value: null, life: { ...life, createdTime: 4, deletedTime: 4 } }
+    ];
+    await database.collection('data').insertMany(data);
+    await database.collection('cold').insertMany(data);
+    client.on('commandStarted', ({ command }) => {
+        if (['data', 'cold'].includes(command['aggregate'])) reads.push(command['aggregate']);
+    });
+});
+
+afterAll(async () => {
+    await client?.close();
+    await server?.stop();
+});
+
+beforeEach(() => {
+    reads.length = 0;
+});
+
+test.each([false, true])('batches 100 compatible fields and restores requested order (cold: %s)', async cold => {
+    const ids = Array.from({ length: 100 }, (_, i) => 'visible' + (99 - i));
+    const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
+    const rows = await core.getDataByRoles(requester, roles, 'study', ['v1'], ids, cold);
+    expect(rows.map(row => row.fieldId)).toEqual(ids);
+    expect(rows.every(row => row.value === 1 && row.dataVersion === 'v1')).toBe(true);
+    expect(reads).toEqual(Array(5).fill(cold ? 'cold' : 'data'));
+});
+
+test('keeps property groups, field restrictions, duplicates and deletion semantics', async () => {
+    const ids = ['visible1', 'hidden', 'visibleSecondVisit', 'visibleByVisit', 'visibleDeleted', 'visible0', 'visible1'];
+    const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
+    const rows = await core.getDataByRoles(requester, roles, 'study', ['v1'], ids);
+    expect(rows.map(row => row.fieldId)).toEqual(['visible1', 'visibleSecondVisit', 'visibleByVisit', 'visibleByVisit', 'visible0', 'visible1']);
+    expect(rows.filter(row => row.fieldId === 'visibleByVisit').map(row => row.properties['visit']).sort()).toEqual([1, 2]);
+    expect(reads).toEqual(['data', 'data', 'data']);
+});
+
+test('latest reads keep the latest record and omit version information', async () => {
+    const rows = await core.getDataLatest(requester, 'study', ['visible1', 'visibleDeleted', 'visible0', 'hidden', 'visibleOwned']);
+    expect(rows.map(row => row.value)).toEqual([1, null, 2, 4]);
+    expect(rows.every(row => !('dataVersion' in row))).toBe(true);
+    expect(reads).toEqual(['cold']);
+});
+
+test('shares the eight-query limit across simultaneous normal and cold reads', async () => {
+    const ids = Array.from({ length: 20 }, (_, i) => 'visible' + i);
+    const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
+    const fields = await core.getStudyFields(requester, 'study', 'v1', ids);
+    const dictionary = jest.spyOn(core, 'getStudyFields').mockResolvedValue(fields.map(field => ({
+        ...field, properties: [{ name: field.fieldId, required: true }]
+    })));
+    let active = 0;
+    let peak = 0;
+    const fetch = jest.spyOn(AggregationCursor.prototype, 'toArray').mockImplementation(async () => {
+        peak = Math.max(peak, ++active);
+        await new Promise(resolve => setImmediate(resolve));
+        active--;
+        return [];
+    });
+    try {
+        await Promise.all([
+            core.getDataByRoles(requester, roles, 'study', ['v1'], ids),
+            core.getDataByRoles(requester, roles, 'study', ['v1'], ids, true)
+        ]);
+        expect(fetch).toHaveBeenCalledTimes(2 * ids.length);
+        expect(peak).toBe(8);
+    } finally {
+        fetch.mockRestore();
+        dictionary.mockRestore();
+    }
+});

@@ -5,7 +5,7 @@ import { FileCore } from './fileCore';
 import { PermissionCore } from './permissionCore';
 import { makeGenericResponse, convertToBufferAndUpload, getJsonFileContents } from '../utils';
 import { UtilsCore } from './utilsCore';
-import { Filter } from 'mongodb';
+import { Collection, Filter } from 'mongodb';
 import { DataTransformationCore } from './transformationCore';
 import { Readable } from 'stream';
 import { ObjectStore } from '@itmat-broker/itmat-commons';
@@ -47,6 +47,27 @@ interface CreateFieldInput {
 }
 
 type EditFieldInput = CreateFieldInput;
+
+const FIELD_BATCH_SIZE = 20;
+const MAX_FIELD_QUERIES = 8;
+let availableSlots = MAX_FIELD_QUERIES;
+const waiting: Array<() => void> = [];
+
+// Share the limit across normal, cold and latest reads in this process.
+async function runFieldQuery(query: () => Promise<IData[]>) {
+    if (availableSlots > 0) {
+        availableSlots--;
+    } else {
+        await new Promise<void>(resolve => waiting.push(resolve));
+    }
+    try {
+        return await query();
+    } finally {
+        const next = waiting.shift();
+        if (next) next();
+        else availableSlots++;
+    }
+}
 
 export class DataCore {
     db: DBType;
@@ -894,96 +915,9 @@ export class DataCore {
             );
         }
 
-        const fieldIds: string[] | undefined = selectedFieldIds;
-        const matchFilter: Filter<IData> = {
-            studyId: studyId
-        };
-
-        const roleArr: Filter<IData>[] = [];
-        for (const role of roles) {
-            const permissionArr: Filter<IData>[] = [];
-            for (let i = 0; i < role.dataPermissions.length; i++) {
-                if (role.dataPermissions[i].fields.length === 0) {
-                    continue;
-                }
-                const obj = {
-                    fieldId: { $in: role.dataPermissions[i].fields.map(el => new RegExp(el)) }
-                };
-                if (role.dataPermissions[i].dataProperties) {
-                    for (const key of Object.keys(role.dataPermissions[i].dataProperties)) {
-                        obj[`properties.${key}`] = { $in: role.dataPermissions[i].dataProperties[key].map(el => new RegExp(el)) };
-                    }
-                }
-                if (!role.dataPermissions[i].includeUnVersioned) {
-                    obj['dataVersion'] = { $ne: null };
-                }
-                permissionArr.push(obj);
-            }
-            if (permissionArr.length === 0) {
-                return [];
-            }
-            roleArr.push({ $or: permissionArr });
-        }
         const dataVersions: Array<string | null> = study.dataVersions.map(el => el.id);
         dataVersions.push(null);
-        // we need to query each field based on its properties
-        const availableFields = (await this.getStudyFields(requester, studyId, dataVersions)).reduce((a, c) => {
-            a[c.fieldId] = c;
-            return a;
-        }, {});
-        const availableFieldIds = Object.keys(availableFields);
-        const refactoredFieldIds = fieldIds ?? Object.keys(availableFields);
-        let res: IData[] = [];
-
-        const queries = refactoredFieldIds.map(async (fieldId) => {
-            if (availableFieldIds.includes(fieldId) || availableFieldIds.some(el => new RegExp(el).test(fieldId))) {
-                const propertyFilter: Record<string, string> = {};
-                if (availableFields[fieldId].properties) {
-                    for (const property of availableFields[fieldId].properties) {
-                        propertyFilter[`${property.name}`] = `$properties.${property.name}`;
-                    }
-                }
-
-                const data = await this.db.collections.colddata_collection.aggregate<IData>([{
-                    $match: { ...matchFilter, fieldId: fieldId }
-                }, {
-                    $match: { $or: [{ $or: roleArr }, { 'life.createdUser': requester.id }] }
-                }, {
-                    $sort: {
-                        'life.createdTime': -1
-                    }
-                }, {
-                    $group: {
-                        _id: {
-                            ...propertyFilter
-                        },
-                        latestDocument: { $first: '$$ROOT' }
-                    }
-                }, {
-                    $replaceRoot: { newRoot: '$latestDocument' }
-                }, {
-                    $project: {
-                        _id: 0,
-                        id: 0,
-                        dataVersion: 0,
-                        life: 0,
-                        metadata: 0
-                    }
-                }], { allowDiskUse: true }).toArray();
-
-                return data;
-            } else {
-                return [];
-            }
-        });
-
-        // Execute all queries in parallel and wait for the results
-        const results = await Promise.all(queries);
-
-        // Flatten the array of results and concatenate it into the final `res` array
-        res = results.flat();
-        return res;
-
+        return this.readDataByRoles(requester, roles, studyId, dataVersions, selectedFieldIds, { latest: true });
     }
 
     /**
@@ -1044,7 +978,7 @@ export class DataCore {
             if (fieldIds.length === 0) {
                 return [];
             }
-            const fileDataRecords = await this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, fields);
+            const fileDataRecords = await this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields });
             const batchSize = 10000; // Define a suitable batch size
             const promises: Promise<Partial<IFile>[]>[] = [];
 
@@ -1128,16 +1062,14 @@ export class DataCore {
 
 
     public async getDataByRoles(requester: IUserWithoutToken, roles: IRole[], studyId: string, dataVersions: Array<string | null>, fieldIds?: string[], fromCold?: boolean) {
-        return this.readDataByRoles(requester, roles, studyId, dataVersions, fieldIds, undefined, fromCold);
+        return this.readDataByRoles(requester, roles, studyId, dataVersions, fieldIds, { fromCold });
     }
 
-    private async readDataByRoles(requester: IUserWithoutToken, roles: IRole[], studyId: string, dataVersions: Array<string | null>, fieldIds?: string[], fields?: IField[], fromCold?: boolean) {
-        const matchFilter: Filter<IData> = {
-            studyId: studyId,
-            dataVersion: { $in: dataVersions }
-        };
-
-        const dbCollection = fromCold ? this.db.collections.colddata_collection : this.db.collections.data_collection;
+    private async readDataByRoles(
+        requester: IUserWithoutToken, roles: IRole[], studyId: string, dataVersions: Array<string | null>,
+        fieldIds: string[] | undefined, { fields, fromCold, latest }: { fields?: IField[]; fromCold?: boolean; latest?: boolean }
+    ) {
+        const dbCollection = fromCold || latest ? this.db.collections.colddata_collection : this.db.collections.data_collection;
 
         const roleArr: Filter<IData>[] = [];
         for (const role of roles) {
@@ -1165,74 +1097,60 @@ export class DataCore {
             roleArr.push({ $or: permissionArr });
         }
 
-        const availableFields = (fields ?? await this.getStudyFields(requester, studyId, dataVersions)).reduce((a, c) => {
-            a[c.fieldId] = c;
-            return a;
-        }, {});
-        const availableFieldIds = Object.keys(availableFields);
-        const refactoredFieldIds = fieldIds ?? Object.keys(availableFields);
-        console.timeEnd('label 3.3');
-        console.time('label 3.4');
-        const queryField = async (fieldId: string) => {
-            if (availableFieldIds.includes(fieldId) || availableFieldIds.some(el => new RegExp(el).test(fieldId))) {
-                const propertyFilter: Record<string, string> = {};
-                if (!availableFields[fieldId]) {
-                    return [];
-                }
-                if (availableFields[fieldId].properties) {
-                    for (const property of availableFields[fieldId].properties) {
-                        propertyFilter[`${property.name}`] = `$properties.${property.name}`;
-                    }
-                }
-                const data = await dbCollection.aggregate<IData>([{
-                    $match: {
-                        ...matchFilter,
-                        fieldId: fieldId,
-                        $or: [{ $or: roleArr }, { 'life.createdUser': requester.id }]
-                    }
-                }, {
-                    $sort: {
-                        'life.createdTime': -1
-                    }
-                }, {
-                    $group: {
-                        _id: {
-                            ...propertyFilter
-                        },
-                        latestDocument: { $first: '$$ROOT' }
-                    }
-                }, {
-                    $replaceRoot: { newRoot: '$latestDocument' }
-                }, {
-                    $match: {
-                        'life.deletedTime': null
-                    }
-                }, {
-                    $project: {
-                        _id: 0, // Exclude the _id field
-                        id: 0, // Exclude the id field
-                        life: 0, // Exclude the life field
-                        metadata: 0 // Exclude the metadata field
-                    }
-                }], { allowDiskUse: true }).toArray();
-                return data;
+        const match: Filter<IData> = {
+            studyId,
+            $or: [{ $or: roleArr }, { 'life.createdUser': requester.id }]
+        };
+        if (!latest) match.dataVersion = { $in: dataVersions };
+        const availableFields = fields ?? await this.getStudyFields(requester, studyId, dataVersions);
+        return this.queryFieldBatches(dbCollection, match, availableFields, fieldIds, latest);
+    }
+
+    private async queryFieldBatches(collection: Collection<IData>, match: Filter<IData>, fields: IField[], selectedIds?: string[], latest = false) {
+        const available = Object.fromEntries(fields.map(field => [field.fieldId, field]));
+        const ids = selectedIds ?? Object.keys(available);
+        const scalarIds: string[] = [];
+        const batches: Array<{ ids: string[]; groupBy: Record<string, string> }> = [];
+        for (const id of new Set(ids)) {
+            if (!Object.hasOwn(available, id)) continue;
+            const properties = available[id].properties;
+            if (!properties?.length) {
+                scalarIds.push(id);
+                continue;
             }
+            // Keep the original group key for multi-row fields; MongoDB does not sort groups.
+            const groupBy = Object.fromEntries(properties.map(({ name }) => [name, `$properties.${name}`]));
+            batches.push({ ids: [id], groupBy });
+        }
+        for (let i = 0; i < scalarIds.length; i += FIELD_BATCH_SIZE) {
+            batches.push({ ids: scalarIds.slice(i, i + FIELD_BATCH_SIZE), groupBy: { fieldId: '$fieldId' } });
+        }
 
-            return [];
-        };
+        const byField = new Map<string, IData[]>();
+        for (let i = 0; i < batches.length; i += MAX_FIELD_QUERIES) {
+            const batch = batches.slice(i, i + MAX_FIELD_QUERIES);
+            await Promise.all(batch.map(async ({ ids, groupBy }) => {
+                const rows = await runFieldQuery(async () => collection.aggregate<IData>([
+                    { $match: { ...match, fieldId: ids.length === 1 ? ids[0] : { $in: ids } } },
+                    { $sort: { 'life.createdTime': -1 } },
+                    { $group: {
+                        _id: groupBy,
+                        latestDocument: { $first: '$$ROOT' }
+                    } },
+                    { $replaceRoot: { newRoot: '$latestDocument' } },
+                    // A deleted latest row must not expose an older version.
+                    ...(latest ? [] : [{ $match: { 'life.deletedTime': null } }]),
+                    { $project: { _id: 0, id: 0, life: 0, metadata: 0, ...(latest ? { dataVersion: 0 } : {}) } }
+                ], { allowDiskUse: true }).toArray());
 
-        const timedQueryField = async (fieldId: string) => {
-            const result = await queryField(fieldId);
-            return result; // Return the original result without modification
-        };
-
-        let res: IData[] = [];
-        const promises = refactoredFieldIds.map(async (fieldId) => timedQueryField(fieldId));
-        const results = await Promise.all(promises);
-
-        // Optionally flatten the results if necessary
-        res = results.flat();
-        return res;
+                for (const row of rows) {
+                    const list = byField.get(row.fieldId) ?? [];
+                    list.push(row);
+                    byField.set(row.fieldId, list);
+                }
+            }));
+        }
+        return ids.flatMap(id => byField.get(id) ?? []);
     }
 
     public genVersioningAggregation(keys: string[], hasVersioning: boolean) {
