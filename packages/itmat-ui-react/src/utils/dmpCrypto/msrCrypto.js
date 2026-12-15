@@ -54,8 +54,15 @@ var msrCrypto = function () {
                 throw new Error();
             } catch (e) {
                 if (e.stack) {
-                    var match = /\w+:\/\/(.+?\/)*.+\.js/.exec(e.stack);
-                    return (match && match.length > 0) ? match[0] : null;
+                    // Scan each frame once instead of backtracking over path segments.
+                    var frames = e.stack.split(/[\r\n\u2028\u2029]/);
+                    for (var i = 0; i < frames.length; i++) {
+                        var scheme = /\b\w+:\/\//.exec(frames[i]);
+                        var end = frames[i].lastIndexOf(".js");
+                        if (scheme && end > scheme.index + scheme[0].length) {
+                            return frames[i].slice(scheme.index, end + 3);
+                        }
+                    }
                 }
             }
         } else if (typeof self !== "undefined") {
