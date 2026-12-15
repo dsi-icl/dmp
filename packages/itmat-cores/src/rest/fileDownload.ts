@@ -148,7 +148,7 @@ export class FileDownloadController {
                     status: enumEventStatus.FAIL,
                     errors: e instanceof Error ? e.message : 'Unknown error'
                 });
-                res.status(500).json(e);
+                res.status(500).json({ error: 'File download failed.' });
                 return;
             }
         })().catch(() => { return; });
