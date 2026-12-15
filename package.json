@@ -28,8 +28,8 @@
         "format-fix": "nx format --all"
     },
     "devDependencies": {
-        "@babel/core": "^7.29.6",
-        "@babel/preset-react": "^7.26.3",
+        "@babel/core": "^7.29.19",
+        "@babel/preset-react": "^7.29.17",
         "@commitlint/config-conventional": "^21.3.0",
         "@commitlint/config-nx-scopes": "^21.3.0",
         "@eslint/compat": "2.1.1",
