@@ -85,7 +85,7 @@ export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IFi
     });
     const getCurrentDomain = trpc.domain.getCurrentDomain.useQuery();
     const [form] = Form.useForm();
-    let selectedField = fields.filter(el => el.fieldId === fileProperties.fieldId)[0];
+    const selectedField = fields.find(el => el.fieldId === fileProperties.fieldId);
 
     if (getCurrentDomain.isLoading) {
         return <LoadSpinner />;
@@ -230,7 +230,6 @@ export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IFi
                             setFileProperties({
                                 fieldId: fieldId
                             });
-                            selectedField = fields.filter(el => el.fieldId === fieldId)[0];
                         } catch {
                             void message.error('Failed to upload file. Please check the file name format.');
                         }

@@ -17,6 +17,8 @@ updates:
       lint:
         patterns:
           - "eslint*"
+          - "@eslint/*"
+          - "typescript-eslint"
           - "@typescript-eslint/*"
       dev:
         patterns:

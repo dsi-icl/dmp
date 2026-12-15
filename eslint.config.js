@@ -1,7 +1,11 @@
 const { defineConfig } = require('eslint/config');
+const { fixupPluginRules } = require('@eslint/compat');
 const js = require('@eslint/js');
 const nx = require('@nx/eslint-plugin');
 const jsonc = require('eslint-plugin-jsonc');
+const jsxA11y = require('eslint-plugin-jsx-a11y');
+const react = require('eslint-plugin-react');
+const reactHooks = require('eslint-plugin-react-hooks');
 
 const jsonRules = {
     indent: [
@@ -29,6 +33,10 @@ const javascriptRules = {
             ]
         }
     ],
+    // Report newly recommended ESLint 10 rules while existing code is migrated.
+    'no-unassigned-vars': 'warn',
+    'no-useless-assignment': 'warn',
+    'preserve-caught-error': 'warn',
     'no-inner-declarations': 'error',
     'quotes': ['error', 'single'],
     'quote-props': ['error', 'consistent-as-needed'],
@@ -69,8 +77,45 @@ module.exports = defineConfig([
     {
         files: ['packages/itmat-ui-react/**/*.{ts,tsx,js,jsx}'],
         extends: [nx.configs['flat/react']],
+        // Nx 24 omits React and accessibility checks under ESLint 10.
+        plugins: {
+            'react': fixupPluginRules(react),
+            'jsx-a11y': fixupPluginRules(jsxA11y)
+        },
+        settings: { react: { version: 'detect' } },
         rules: {
-            'react/style-prop-object': 'off',
+            'react/forbid-foreign-prop-types': ['warn', { allowInPropTypes: true }],
+            'react/jsx-no-comment-textnodes': 'warn',
+            'react/jsx-no-duplicate-props': 'warn',
+            'react/jsx-no-target-blank': 'warn',
+            'react/jsx-no-undef': 'error',
+            'react/jsx-pascal-case': ['warn', { allowAllCaps: true, ignore: [] }],
+            'react/jsx-uses-vars': 'warn',
+            'react/no-danger-with-children': 'warn',
+            'react/no-direct-mutation-state': 'warn',
+            'react/no-is-mounted': 'warn',
+            'react/no-typos': 'error',
+            'react/require-render-return': 'error',
+            'react/jsx-no-useless-fragment': 'warn',
+            'jsx-a11y/accessible-emoji': 'warn',
+            'jsx-a11y/alt-text': 'warn',
+            'jsx-a11y/anchor-has-content': 'warn',
+            'jsx-a11y/anchor-is-valid': ['warn', { aspects: ['noHref', 'invalidHref'] }],
+            'jsx-a11y/aria-activedescendant-has-tabindex': 'warn',
+            'jsx-a11y/aria-props': 'warn',
+            'jsx-a11y/aria-proptypes': 'warn',
+            'jsx-a11y/aria-role': 'warn',
+            'jsx-a11y/aria-unsupported-elements': 'warn',
+            'jsx-a11y/heading-has-content': 'warn',
+            'jsx-a11y/iframe-has-title': 'warn',
+            'jsx-a11y/img-redundant-alt': 'warn',
+            'jsx-a11y/no-access-key': 'warn',
+            'jsx-a11y/no-distracting-elements': 'warn',
+            'jsx-a11y/no-redundant-roles': 'warn',
+            'jsx-a11y/role-has-required-aria-props': 'warn',
+            'jsx-a11y/role-supports-aria-props': 'warn',
+            'jsx-a11y/scope': 'warn',
+            ...reactHooks.configs.recommended.rules,
             // Surface new React Compiler diagnostics without blocking existing components.
             'react-hooks/purity': 'warn',
             'react-hooks/set-state-in-effect': 'warn'
