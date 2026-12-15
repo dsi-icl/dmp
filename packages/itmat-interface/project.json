@@ -6,30 +6,26 @@
     "tags": [],
     "targets": {
         "build": {
-            "executor": "@nx/webpack:webpack",
+            "executor": "nx:run-commands",
             "outputs": [
-                "{options.outputPath}"
+                "{workspaceRoot}/dist/{projectRoot}"
             ],
+            "defaultConfiguration": "development",
             "options": {
-                "target": "node",
-                "compiler": "tsc",
-                "outputPath": "dist/packages/itmat-interface",
-                "main": "packages/itmat-interface/src/index.ts",
-                "tsConfig": "packages/itmat-interface/tsconfig.app.json",
-                "assets": [],
-                "webpackConfig": "packages/itmat-interface/webpack.config.cjs"
+                "cwd": "packages/itmat-interface",
+                "command": "webpack-cli build",
+                "forwardAllArgs": false
             },
             "configurations": {
+                "development": {
+                    "env": {
+                        "NODE_ENV": "development"
+                    }
+                },
                 "production": {
-                    "optimization": true,
-                    "extractLicenses": true,
-                    "inspect": false,
-                    "fileReplacements": [
-                        {
-                            "replace": "packages/itmat-interface/src/environments/environment.ts",
-                            "with": "packages/itmat-interface/src/environments/environment.prod.ts"
-                        }
-                    ]
+                    "env": {
+                        "NODE_ENV": "production"
+                    }
                 }
             }
         },
@@ -46,19 +42,10 @@
             }
         },
         "lint": {
-            "executor": "@nx/eslint:lint",
-            "outputs": [
-                "{options.outputFile}"
-            ]
+            "executor": "nx:run-commands"
         },
         "test": {
-            "executor": "@nx/jest:jest",
-            "outputs": [
-                "{workspaceRoot}/coverage/packages/itmat-interface"
-            ],
-            "options": {
-                "jestConfig": "packages/itmat-interface/jest.config.ts"
-            }
+            "executor": "nx:run-commands"
         }
     }
 }

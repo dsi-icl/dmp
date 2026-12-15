@@ -33,29 +33,35 @@
         "build": {
             "cache": true
         },
-        "@nx/jest:jest": {
+        "test": {
             "inputs": [
                 "default",
                 "^default",
                 "{workspaceRoot}/jest.preset.cjs"
             ],
             "cache": true,
+            "outputs": [
+                "{workspaceRoot}/coverage/{projectRoot}"
+            ],
             "options": {
-                "passWithNoTests": true
+                "cwd": "{projectRoot}",
+                "command": "jest --passWithNoTests"
             },
             "configurations": {
                 "ci": {
-                    "ci": true,
-                    "codeCoverage": true
+                    "command": "jest --passWithNoTests --ci --coverage"
                 }
             }
         },
-        "@nx/eslint:lint": {
+        "lint": {
             "inputs": [
                 "default",
                 "{workspaceRoot}/eslint.config.js"
             ],
-            "cache": true
+            "cache": true,
+            "options": {
+                "command": "eslint {projectRoot}"
+            }
         }
     },
     "defaultProject": "itmat-ui-react",
