@@ -1403,89 +1403,63 @@ export class DataCore {
 
         const generatedSummary = async () => {
             const [
-                numberOfDataRecords,
-                numberOfDataDeletes,
-                numberOfVersionedDeletes,
+                deletes,
                 numberOfUnversionedRecords,
-                numberOfUnversionedDeletes,
-                numberOfFields,
-                numberOfUnversionedFields,
                 dataByUploaders,
+                fields,
+                unversionedFields,
                 dataByUsers
             ] = await Promise.all([
-                (async () => {
-                    const result = await this.db.collections.data_collection.countDocuments({ studyId }, { allowDiskUse: true });
-                    return result;
-                })(),
-
-                (async () => {
-                    const result = await this.db.collections.data_collection.countDocuments({ studyId, value: null }, { allowDiskUse: true });
-                    return result;
-                })(),
-                (async () => {
-                    const result = await this.db.collections.data_collection.countDocuments({ studyId, dataVersion: { $ne: null }, value: null }, { allowDiskUse: true });
-                    return result;
-                })(),
-                (async () => {
-                    const result = await this.db.collections.data_collection.countDocuments({ studyId, dataVersion: null }, { allowDiskUse: true });
-                    return result;
-                })(),
-                (async () => {
-                    const result = await this.db.collections.data_collection.countDocuments({ studyId, dataVersion: null, value: null }, { allowDiskUse: true });
-                    return result;
-                })(),
-                (async () => {
-                    const result = (await this.db.collections.field_dictionary_collection.distinct('fieldId', { studyId })).length;
-                    return result;
-                })(),
-                (async () => {
-                    const result = (await this.db.collections.field_dictionary_collection.distinct('fieldId', { studyId, dataVersion: null })).length;
-                    return result;
-                })(),
-                (async () => {
-                    const result = await this.db.collections.data_collection.aggregate<{ userId: string, count: number }>([
-                        { $match: { studyId } },
-                        {
-                            $group: {
-                                _id: '$life.createdUser',
-                                count: { $sum: 1 }
-                            }
-                        },
-                        {
-                            $project: {
-                                _id: 0,
-                                userId: '$_id',
-                                count: 1
+                this.db.collections.data_collection.aggregate<{ total: number, unversioned: number }>([
+                    { $match: { studyId, value: null } },
+                    {
+                        $group: {
+                            _id: null,
+                            total: { $sum: 1 },
+                            unversioned: {
+                                $sum: { $cond: [{ $eq: [{ $ifNull: ['$dataVersion', null] }, null] }, 1, 0] }
                             }
                         }
-                    ], { allowDiskUse: true }).toArray();
-                    return result;
-                })(),
-                (async () => {
-                    const result = await this.db.collections.log_collection.aggregate<{ userId: string, count: number }>([
-                        {
-                            $match: {
-                                'parameters.studyId': studyId,
-                                'event': { $in: ['GET_DATA_RECORDS', 'GET_STUDY_FIELDS', 'GET_STUDY', 'data.getStudyFields', 'data.getStudyData', 'data.getStudyDataLatest', 'data.getStudyFiles'] }
-                            }
-                        },
-                        {
-                            $group: {
-                                _id: '$requester',
-                                count: { $sum: 1 }
-                            }
-                        },
-                        {
-                            $project: {
-                                _id: 0,
-                                userId: '$_id',
-                                count: 1
-                            }
+                    }
+                ], { allowDiskUse: true }).next(),
+                this.db.collections.data_collection.countDocuments({ studyId, dataVersion: null }, { allowDiskUse: true }),
+                this.db.collections.data_collection.aggregate<{ userId: string, count: number }>([
+                    { $match: { studyId } },
+                    { $group: { _id: '$life.createdUser', count: { $sum: 1 } } },
+                    { $project: { _id: 0, userId: '$_id', count: 1 } }
+                ], { allowDiskUse: true }).toArray(),
+                this.db.collections.field_dictionary_collection.distinct('fieldId', { studyId }),
+                this.db.collections.field_dictionary_collection.distinct('fieldId', { studyId, dataVersion: null }),
+                this.db.collections.log_collection.aggregate<{ userId: string, count: number }>([
+                    {
+                        $match: {
+                            'parameters.studyId': studyId,
+                            'event': { $in: ['GET_DATA_RECORDS', 'GET_STUDY_FIELDS', 'GET_STUDY', 'data.getStudyFields', 'data.getStudyData', 'data.getStudyDataLatest', 'data.getStudyFiles'] }
                         }
-                    ], { allowDiskUse: true }).toArray();
-                    return result;
-                })()
+                    },
+                    {
+                        $group: {
+                            _id: '$requester',
+                            count: { $sum: 1 }
+                        }
+                    },
+                    {
+                        $project: {
+                            _id: 0,
+                            userId: '$_id',
+                            count: 1
+                        }
+                    }
+                ], { allowDiskUse: true }).toArray()
             ]);
+
+            // Every record belongs to one uploader group, including deletes.
+            const numberOfDataRecords = dataByUploaders.reduce((total, uploader) => total + uploader.count, 0);
+            const numberOfDataDeletes = deletes?.total ?? 0;
+            const numberOfUnversionedDeletes = deletes?.unversioned ?? 0;
+            const numberOfVersionedDeletes = numberOfDataDeletes - numberOfUnversionedDeletes;
+            const numberOfFields = fields.length;
+            const numberOfUnversionedFields = unversionedFields.length;
 
             const numberOfVersionedRecords = numberOfDataRecords - numberOfUnversionedRecords;
             const numberOfDataAdds = numberOfDataRecords - numberOfDataDeletes;
