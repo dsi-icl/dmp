@@ -1,5 +1,5 @@
 const express = require('express');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const compression = require('compression');
 const sanitize = require("sanitize-filename");
 const ITMATInterface = require('./interface').default;

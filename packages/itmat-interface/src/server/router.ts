@@ -4,7 +4,7 @@ import express from 'express';
 import { Express } from 'express';
 import { Request, Response, RequestHandler as NativeRequestHandler } from 'express-serve-static-core';
 import session from 'express-session';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import http from 'node:http';
 import passport from 'passport';
 import { db } from '../database/database';

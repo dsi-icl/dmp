@@ -19,7 +19,7 @@
         "compression": "1.8.2",
         "decode-uri-component": "file:./minio-decoder",
         "express": "5.3.0",
-        "express-rate-limit": "7.5.0",
+        "express-rate-limit": "8.7.6",
         "isobject": "4.0.0",
         "minio": "8.0.7",
         "mongodb": "7.10.1",
