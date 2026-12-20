@@ -17,7 +17,6 @@ import { userLoginUtils } from '../utils/userLoginUtils';
 import * as trpcExpress from '@trpc/server/adapters/express';
 import { temporaryFiles, tokenAuthentication, uploadFileData } from './commonMiddleware';
 import multer from 'multer';
-import { createReadStream } from 'node:fs';
 import { z } from 'zod';
 import { createtRPCContext } from '@itmat-broker/itmat-apis';
 import { APICalls } from './helper';
@@ -242,7 +241,7 @@ export class Router {
                                 }
 
                                 transformedFiles[file.fieldname].push({
-                                    createReadStream: () => createReadStream(file.path),
+                                    createReadStream: file.createReadStream,
                                     filename: file.originalname,
                                     mimetype: file.mimetype,
                                     encoding: file.encoding,

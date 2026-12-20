@@ -1301,7 +1301,7 @@ if (global.hasMinio) {
             expect(data[0].value).toBeNull();
             expect(data[1].value).toBeNull();
         });
-        test('Upload a file data', async () => {
+        test.each([false, true])('Upload a file data (extra storage fields: %s)', async extraFields => {
             await authorisedUser.post('/trpc/data.createStudyField')
                 .send({
                     studyId: study.id,
@@ -1320,6 +1320,7 @@ if (global.hasMinio) {
                     SubjectId: '1A',
                     VisitId: '1'
                 }));
+            if (extraFields) request.field('path', 'other.txt').field('createReadStream', 'other.txt');
             const response = await request;
             expect(response.status).toBe(200);
             const fileObj = await db.collections.files_collection.findOne({});
