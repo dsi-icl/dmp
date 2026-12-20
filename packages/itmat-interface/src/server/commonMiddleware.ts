@@ -1,12 +1,17 @@
 import jwt from 'jsonwebtoken';
 import { DataCore, DataTransformationCore, FileCore, PermissionCore, userRetrieval, UtilsCore } from '@itmat-broker/itmat-cores';
 import { db } from '../database/database';
-import Busboy from 'busboy';
-import crypto from 'crypto';
+import multer from 'multer';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Logger } from '@itmat-broker/itmat-commons';
 import { v4 as uuid } from 'uuid';
-import { enumConfigType, IStudyConfig, defaultSettings, enumFileTypes, IFile, enumFileCategories, CoreError } from '@itmat-broker/itmat-types';
+import { enumConfigType, IStudyConfig, defaultSettings, enumFileTypes, IFile, enumFileCategories, CoreError, enumCoreErrors } from '@itmat-broker/itmat-types';
 import { objStore } from '../objStore/objStore';
-import { PassThrough } from 'stream';
+import type { Readable } from 'node:stream';
 
 const fileCore = new FileCore(db, objStore);
 const permissionCore = new PermissionCore(db);
@@ -48,120 +53,122 @@ export const tokenAuthentication = async (token: string) => {
     return null;
 };
 
-export async function uploadFileData(req, res) {
-    const busboy = Busboy({ headers: req.headers, defParamCharset: 'utf8' });
-    const variables: Record<string, string> = {}; // To hold form fields
-    let fileSize = 0;
-    const config = await db.collections.configs_collection.findOne({ type: enumConfigType.STUDYCONFIG, key: variables['studyId'] });
-    const fileConfig = config ? config.properties : defaultSettings.studyConfig;
-    const fileSizeLimit = (fileConfig as IStudyConfig).defaultMaximumFileSize;
-    const hash_ = crypto.createHash('sha256');
+// Generic tRPC procedures need a reopenable file. Older study clients also send
+// the file before the study ID, so the destination bucket is not known yet.
+export const temporaryFiles = {
+    _handleFile(req, file, done) {
+        void stageFile(req, file.stream).then(info => done(null, info), done);
+    },
+    _removeFile(_req, file, done) {
+        void file.cleanup().then(() => done(null), done);
+    }
+};
 
-    const onUploadError = (err: Error) => {
-        if (!res.headersSent) res.status(400).json({ message: 'Failed to upload file.', error: { message: err.message } });
-    };
-    busboy.on('error', onUploadError);
-    busboy.on('field', (fieldname, val) => {
-        variables[fieldname] = val;  // Capture fields
-    });
-    let passThrough: PassThrough;
-    // Capture file stream and upload it immediately
-    busboy.on('file', (fieldname, file, { filename }) => {
-        file.on('error', onUploadError);
-        if (!filename) {
-            file.resume();
-            return onUploadError(new Error('Missing filename.'));
+async function stageFile(req, stream: Readable) {
+    const dir = await mkdtemp(join(tmpdir(), 'dmp-upload-'));
+    const path = join(dir, 'content');
+    const cleanup = async () => rm(dir, { recursive: true, force: true }).catch(error => Logger.error(error));
+    try {
+        if (req.res.destroyed || (req.destroyed && !req.complete)) throw new Error('Upload aborted.');
+        req.res.once('close', cleanup);
+        await pipeline(stream, createWriteStream(path, { flags: 'wx', mode: 0o600 }));
+        return { createReadStream: () => createReadStream(path), cleanup };
+    } catch (error) {
+        await cleanup();
+        throw error;
+    }
+}
+
+async function storeStudyFile(req, openStream: () => Readable) {
+    const studyId = req.body.studyId;
+    if (!req.user || typeof studyId !== 'string' || !studyId) throw new Error(enumCoreErrors.NO_PERMISSION_ERROR);
+    const roles = await permissionCore.getRolesOfUser(req.user, req.user.id, studyId);
+    if (!roles.length) throw new Error(enumCoreErrors.NO_PERMISSION_ERROR);
+    const config = await db.collections.configs_collection.findOne({ type: enumConfigType.STUDYCONFIG, key: studyId });
+    const limit = (config?.properties as IStudyConfig)?.defaultMaximumFileSize ?? defaultSettings.studyConfig.defaultMaximumFileSize;
+    const uri = uuid();
+    try {
+        const { fileSize, hash } = await objStore.uploadStream(openStream(), studyId, uri, limit);
+        return { studyId, uri, fileSize, hash };
+    } catch (error) {
+        if (error instanceof CoreError) throw error;
+        throw new CoreError(enumCoreErrors.FILE_STREAM_ERROR, (error as Error).message, 'INTERNAL_SERVER_ERROR');
+    }
+}
+
+const studyUpload = multer({
+    defParamCharset: 'utf8',
+    limits: { files: 1 },
+    storage: {
+        _handleFile(req, file, done) {
+            if (!req.body.studyId) {
+                // Pause until staging attaches its writer. The study limit is checked on replay.
+                let size = 0;
+                file.stream.pause().on('data', (chunk: Buffer) => {
+                    size += chunk.length;
+                    if (size > defaultSettings.studyConfig.defaultMaximumFileSize) {
+                        file.stream.destroy(new Error('File size exceeds the limit.'));
+                    }
+                });
+                return temporaryFiles._handleFile(req, file, done);
+            }
+            void storeStudyFile(req, () => file.stream).then(info => done(null, info), done);
+        },
+        _removeFile(req, file, done) {
+            if (file.cleanup) return temporaryFiles._removeFile(req, file, done);
+            void objStore.discardUpload(file.studyId, file.uri).then(() => done(null), done);
         }
-        const fileUri = uuid(); // Generate unique file identifier
+    },
+    fileFilter(req, file, done) {
+        if (!req.user) return done(new Error(enumCoreErrors.NOT_LOGGED_IN));
+        const type = file.originalname.split('.').pop().toUpperCase();
+        if (!Object.hasOwn(enumFileTypes, type)) return done(new Error(`File type ${type} not supported.`));
+        done(null, true);
+    }
+}).any();
 
-        passThrough = new PassThrough(); // Create a passthrough stream
-
-        // Start the MinIO upload using the PassThrough stream
-        // const minioUploadPromise = objStore.uploadFile(passThrough, variables['studyId'], fileUri, fileSize);
-
-        // Listen for data chunks to calculate size and hash while piping to MinIO
-        file.on('data', (chunk) => {
-            fileSize += chunk.length; // Increment file size
-            hash_.update(chunk); // Update the hash with the chunk of data
-
-            if (fileSize > fileSizeLimit) {
-                file.destroy(); // Stop the stream if the file size exceeds the limit
-                passThrough.end(); // End the passThrough to stop MinIO upload
-                res.status(400).json({ message: 'File size exceeds the limit' });
-                return;
-            }
-
-            // Pass the chunk to MinIO via the PassThrough stream
-            passThrough.write(chunk);
+export async function uploadFileData(req, res) {
+    let stored: Awaited<ReturnType<typeof storeStudyFile>> | undefined;
+    try {
+        await new Promise<void>((resolve, reject) => {
+            studyUpload(req, res, error => error ? reject(error) : resolve());
         });
-
-        // When the file stream ends
-        file.on('end', async () => {
-            if (res.headersSent) return;
-            try {
-                // Upload file to MinIO
-                const minioUploadPromise = objStore.uploadFile(passThrough, variables['studyId'], fileUri, fileSize);
-                passThrough.end(); // Signal the end of the PassThrough stream
-                await minioUploadPromise;
-            } catch (err: unknown) {
-                // Return a response with the error message
-                if (!res.headersSent) res.status(500).json({ message: 'Error uploading file to MinIO', error: { message: (err as CoreError).message } });
-                return;
-            }
-            if (res.headersSent) return;
-
-            // Hash the file and proceed with the file entry creation
-            const hashString = hash_.digest('hex');
-            const fileType = (filename.split('.').pop() as string).toUpperCase();
-            if (!Object.keys(enumFileTypes).includes(fileType)) {
-                return res.status(400).json({ error: { message: `File type ${fileType} not supported.` } });
-            }
-
-            // Create the file entry object
-            const fileEntry: IFile = {
-                id: uuid(),
-                studyId: variables['studyId'],
-                userId: null,
-                fileName: filename,
-                fileSize: fileSize,
-                description: variables['description'],
-                uri: fileUri,
-                hash: hashString,
-                fileType: fileType as enumFileTypes,
-                fileCategory: enumFileCategories.STUDY_DATA_FILE,
-                properties: variables['properties'] ? JSON.parse(variables['properties']) : {},
-                sharedUsers: [],
-                life: {
-                    createdTime: Date.now(),
-                    createdUser: req.user.id,
-                    deletedTime: null,
-                    deletedUser: null
-                },
-                metadata: {}
-            };
-            try {
-
-                // Perform any additional processing and insert file data into the database
-                const response = await dataCore.uploadFileDataWithFileEntry(req.user,
-                    variables['studyId'],
-                    variables['fieldId'],
-                    fileEntry,
-                    JSON.stringify({
-                        ...JSON.parse(variables['properties'] ?? '{}'),
-                        FileName: filename
-                    })
-                );
-
-                await db.collections.files_collection.insertOne(fileEntry);
-                // Send success response
-                res.status(200).json({ result: { data: response } });
-            } catch (err: unknown) {
-                // Handle any error during processing or insertion
-                return res.status(400).json({ message: 'Failed to upload file.', error: { message: (err as CoreError).message } });
-            }
-        });
-    });
-
-    // Pipe the request into Busboy to handle the file stream
-    req.pipe(busboy);
+        const file = req.files?.[0];
+        if (!file) throw new Error('Missing filename.');
+        const upload = file.createReadStream ? await storeStudyFile(req, file.createReadStream) : file;
+        stored = upload;
+        const { studyId, uri, fileSize, hash } = upload;
+        if (studyId !== req.body.studyId) throw new Error('Invalid study ID.');
+        const { fieldId, description, properties } = req.body;
+        const fileEntry: IFile = {
+            id: uuid(),
+            studyId,
+            userId: null,
+            fileName: file.originalname,
+            fileSize,
+            description,
+            uri,
+            hash,
+            fileType: file.originalname.split('.').pop().toUpperCase(),
+            fileCategory: enumFileCategories.STUDY_DATA_FILE,
+            properties: properties ? JSON.parse(properties) : {},
+            sharedUsers: [],
+            life: { createdTime: Date.now(), createdUser: req.user.id, deletedTime: null, deletedUser: null },
+            metadata: {}
+        };
+        const response = await dataCore.uploadFileDataWithFileEntry(req.user, studyId, fieldId, fileEntry,
+            JSON.stringify({ ...fileEntry.properties, FileName: file.originalname }));
+        await db.collections.files_collection.insertOne(fileEntry);
+        stored = undefined;
+        res.status(200).json({ result: { data: response } });
+    } catch (error) {
+        if (stored) await objStore.discardUpload(stored.studyId, stored.uri);
+        if (error instanceof CoreError && error.code === 'INTERNAL_SERVER_ERROR') {
+            return res.status(500).json({ message: 'Error uploading file to MinIO', error: { message: error.message } });
+        }
+        if ((error as Error).message === 'File size exceeds the limit.') {
+            return res.status(400).json({ message: 'File size exceeds the limit' });
+        }
+        res.status(400).json({ message: 'Failed to upload file.', error: { message: (error as Error).message } });
+    }
 }

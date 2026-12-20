@@ -5,7 +5,10 @@
 import { ObjectStore } from '../../src/utils';
 import path from 'path';
 import fs from 'fs-extra';
-import type { Readable } from 'stream';
+import { Readable } from 'stream';
+import { createHash } from 'node:crypto';
+import { buffer } from 'node:stream/consumers';
+import { Client } from 'minio';
 
 const ACCESS_KEY = 'minioadmin';
 const SECRET_KEY = 'minioadmin';
@@ -18,6 +21,7 @@ declare const global: typeof globalThis & {
 
 if (global.hasMinio) describe('OBJECT STORE CLASS TESTS', () => {
     let client: ObjectStore;
+    const probe = new Client({ endPoint: HOST, port: global.minioContainerPort, accessKey: ACCESS_KEY, secretKey: SECRET_KEY, useSSL: false });
     beforeEach(async () => {
         client = new ObjectStore();
         await client.connect({
@@ -88,6 +92,39 @@ if (global.hasMinio) describe('OBJECT STORE CLASS TESTS', () => {
         expect(error).toBeInstanceOf(Error);
         if (error instanceof Error)
             expect(error.toString()).toBe('Error: File "jkfljsdkfjij042rjio2-fi0-ds9a" of bucket "fakeStudy3" already exists.');
+    });
+
+    test('streams a full part before EOF and preserves the digest and bytes at the limit', async () => {
+        const first = Buffer.alloc(8 * 1024 ** 2, 3);
+        const tail = Buffer.from('tail');
+        async function* input() {
+            yield first;
+            expect(await probe.findUploadId('streamed', 'split')).toBeDefined();
+            yield tail;
+        }
+        const result = await client.uploadStream(Readable.from(input(), { highWaterMark: 0 }), 'streamed', 'split', first.length + tail.length);
+        expect(result.hash).toBe(createHash('sha256').update(first).update(tail).digest('hex'));
+        expect(result.fileSize).toBe(first.length + tail.length);
+        expect((await buffer(await client.downloadFile('streamed', 'split'))).equals(Buffer.concat([first, tail]))).toBe(true);
+    });
+
+    test('aborts incomplete parts when the next chunk exceeds the limit', async () => {
+        const first = Buffer.alloc(8 * 1024 ** 2);
+        const stream = Readable.from([first, Buffer.from('x')]);
+        await expect(client.uploadStream(stream, 'streamed', 'oversize', first.length)).rejects.toThrow('File size exceeds the limit.');
+        expect(await probe.findUploadId('streamed', 'oversize')).toBeUndefined();
+        await expect(probe.statObject('streamed', 'oversize')).rejects.toMatchObject({ code: 'NotFound' });
+    });
+
+    test('aborts an active multipart upload if the source disconnects', async () => {
+        async function* interrupted() {
+            yield Buffer.alloc(8 * 1024 ** 2);
+            expect(await probe.findUploadId('streamed', 'lost')).toBeDefined();
+            throw new Error('Source disconnected');
+        }
+        const stream = Readable.from(interrupted(), { highWaterMark: 0 });
+        await expect(client.uploadStream(stream, 'streamed', 'lost')).rejects.toThrow('Source disconnected');
+        expect(await probe.findUploadId('streamed', 'lost')).toBeUndefined();
     });
 
     test('Download file', async () => {

@@ -18,6 +18,7 @@ import { enumUserTypes, enumStudyRoles, enumDataTypes, enumASTNodeTypes, enumCon
 import { encodeQueryParams } from './helper';
 import { readFile } from 'node:fs/promises';
 import { buffer } from 'node:stream/consumers';
+import { createHash } from 'node:crypto';
 import path from 'path';
 import { getRequiredMinioPort } from './types';
 
@@ -1300,7 +1301,7 @@ if (global.hasMinio) {
             expect(data[0].value).toBeNull();
             expect(data[1].value).toBeNull();
         });
-        test('Upload a file data', async () => {
+        test.each([false, true])('Upload a file data (extra storage fields: %s)', async extraFields => {
             await authorisedUser.post('/trpc/data.createStudyField')
                 .send({
                     studyId: study.id,
@@ -1319,6 +1320,7 @@ if (global.hasMinio) {
                     SubjectId: '1A',
                     VisitId: '1'
                 }));
+            if (extraFields) request.field('path', 'other.txt').field('createReadStream', 'other.txt');
             const response = await request;
             expect(response.status).toBe(200);
             const fileObj = await db.collections.files_collection.findOne({});
@@ -1329,6 +1331,50 @@ if (global.hasMinio) {
             const uploaded = await objStore.downloadFile(study.id, fileObj.uri);
             expect(await buffer(uploaded)).toEqual(await readFile(filePath));
 
+        });
+        test('Upload a study file directly when fields come first', async () => {
+            await authorisedUser.post('/trpc/data.createStudyField')
+                .send({ studyId: study.id, fieldName: 'Test', fieldId: '1', description: '', dataType: enumDataTypes.FILE });
+            const bytes = Buffer.alloc(8 * 1024 ** 2 + 1, 5);
+            const response = await authorisedUser.post('/trpc/data.uploadStudyFileData')
+                .field('studyId', study.id)
+                .field('fieldId', '1')
+                .attach('file', bytes, 'étude.txt');
+            expect(response.status).toBe(200);
+            const entry = response.body.result.data;
+            expect(entry.fileSize).toBe(bytes.length);
+            expect(entry.hash).toBe(createHash('sha256').update(bytes).digest('hex'));
+            expect((await buffer(await objStore.downloadFile(study.id, entry.uri))).equals(bytes)).toBe(true);
+        });
+        test.each([true, false])('Reject a study upload over the configured limit (file first: %s)', async fileFirst => {
+            await db.collections.configs_collection.updateOne({ key: study.id, type: enumConfigType.STUDYCONFIG },
+                { $set: { 'properties.defaultMaximumFileSize': 2 } });
+            const upload = authorisedUser.post('/trpc/data.uploadStudyFileData');
+            if (fileFirst) upload.attach('file', Buffer.from('abc'), 'test.txt');
+            upload.field('studyId', study.id).field('fieldId', '1');
+            if (!fileFirst) upload.attach('file', Buffer.from('abc'), 'test.txt');
+            const response = await upload;
+            expect(response.status).toBe(400);
+            expect(response.body).toEqual({ message: 'File size exceeds the limit' });
+            expect(await db.collections.files_collection.countDocuments()).toBe(0);
+        });
+        test('Reject a study upload with malformed metadata and remove the completed object', async () => {
+            const discard = jest.spyOn(objStore, 'discardUpload');
+            try {
+                const response = await authorisedUser.post('/trpc/data.uploadStudyFileData')
+                    .field('studyId', study.id)
+                    .field('fieldId', '1')
+                    .attach('file', Buffer.from('abc'), 'test.txt')
+                    .field('properties', '{');
+                expect(response.status).toBe(400);
+                expect(discard).toHaveBeenCalledTimes(1);
+                const [bucket, uri] = discard.mock.calls[0];
+                expect(bucket).toBe(study.id);
+                await expect(objStore.downloadFile(bucket, uri)).rejects.toMatchObject({ code: 'NoSuchKey' });
+                expect(await db.collections.files_collection.countDocuments()).toBe(0);
+            } finally {
+                discard.mockRestore();
+            }
         });
         test('Reject a study upload without a filename', async () => {
             const response = await authorisedUser.post('/trpc/data.uploadStudyFileData')
