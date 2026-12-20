@@ -288,20 +288,13 @@ export class Router {
             legacyHeaders: false
         });
 
-        // Setup HTTP route handlers for Jupyter proxy requests
-        const proxyRoutes = ['/jupyter/:instance_id', '/jupyter/:instance_id/*'];
-        proxyRoutes.forEach((route) => {
-            this.app.use(route, proxyRateLimiter, (req, res, next) => {
-                jupyterProxyMiddleware(req, res, next, apiCalls.instanceCore).catch(next);
-            });
+        // app.use matches both the instance root and its nested paths.
+        this.app.use('/jupyter/:instance_id', proxyRateLimiter, (req, res, next) => {
+            jupyterProxyMiddleware(req, res, next, apiCalls.instanceCore).catch(next);
         });
 
-        // Add VNC proxy routes
-        const vncProxyRoutes = ['/matlab/:instance_id', '/matlab/:instance_id/*'];
-        vncProxyRoutes.forEach((route) => {
-            this.app.use(route, proxyRateLimiter, (req, res, next) => {
-                vncProxyMiddleware(req, res, next, apiCalls.instanceCore).catch(next);
-            });
+        this.app.use('/matlab/:instance_id', proxyRateLimiter, (req, res, next) => {
+            vncProxyMiddleware(req, res, next, apiCalls.instanceCore).catch(next);
         });
 
 

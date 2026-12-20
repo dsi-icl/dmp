@@ -36,7 +36,7 @@ Promise.all([
     }));
 
     // Referencing any other requests to the /public/index.html
-    root.use('*', (req, res) => {
+    root.use((req, res) => {
         const sanitizedUrl = url.parse(req.originalUrl).pathname.split('/').map(sanitize).filter(Boolean)
         const targetFile = path.posix.join(__dirname, ...sanitizedUrl);
         if (fs.existsSync(targetFile) && fs.lstatSync(targetFile).isFile())

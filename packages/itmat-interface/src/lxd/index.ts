@@ -347,7 +347,7 @@ export const jupyterProxyMiddleware = async (req: Request & { user?: { id: strin
 
     const instance_id = req.params['instance_id'];
 
-    if (!instance_id) {
+    if (typeof instance_id !== 'string' || !instance_id) {
         if (!res.headersSent) {
             res.writeHead(404, { 'Content-Type': 'text/plain' });
             res.end('Instance not found');
@@ -456,7 +456,7 @@ export const vncProxyMiddleware = async (
 ) => {
     const instance_id = req.params['instance_id'];
 
-    if (!instance_id) {
+    if (typeof instance_id !== 'string' || !instance_id) {
         if (!res.headersSent) {
             res.writeHead(404, { 'Content-Type': 'text/plain' });
             res.end('Instance not found');
