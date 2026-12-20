@@ -12,8 +12,7 @@ declare global {
             originalname: string;
             encoding: string;
             mimetype: string;
-            buffer: Buffer;
-            size: number;
+            createReadStream: () => import('node:stream').Readable;
         }
 
         interface Request {

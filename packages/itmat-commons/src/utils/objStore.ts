@@ -1,6 +1,9 @@
 import * as Minio from 'minio';
 import { Logger } from './logger';
 import type { Readable } from 'stream';
+import { createHash } from 'node:crypto';
+import { pipeline } from 'node:stream/promises';
+import { CoreError, enumCoreErrors } from '@itmat-broker/itmat-types';
 
 export interface IObjectStoreConfig {
     host: string;
@@ -45,6 +48,65 @@ export class ObjectStore {
     }
 
     public async uploadFile(fileStream: Readable, bucketId: string, uri: string, size?: number): Promise<string> {
+        const result = await this.uploadStream(fileStream, bucketId, uri, size);
+        return result.etag;
+    }
+
+    public async uploadStream(file: Readable, bucketId: string, uri: string, limit = 5 * 1024 ** 4) {
+        return pipeline(file, async () => {
+            const bucket = bucketId.toLowerCase();
+            const client = await this.prepareUpload(bucketId, uri);
+            const hash = createHash('sha256');
+            const parts: Array<{ part: number; etag: string }> = [];
+            let uploadID: string | undefined;
+            let fileSize = 0;
+            // MinIO allows at most 10,000 parts. Grow parts only for unusually large files.
+            let partSize = 8 * 1024 ** 2;
+            let chunks: Buffer[] = [];
+            let buffered = 0;
+
+            const flush = async () => {
+                uploadID ??= await client.initiateNewMultipartUpload(bucket, uri, {});
+                const part = await client.uploadPart({
+                    bucketName: bucket, objectName: uri, uploadID, partNumber: parts.length + 1, headers: {}
+                }, Buffer.concat(chunks, buffered));
+                parts.push(part);
+                chunks = [];
+                buffered = 0;
+                if (parts.length % 1000 === 0) partSize *= 2;
+            };
+            try {
+                // Let pipeline propagate the actual failure instead of an iterator AbortError.
+                for await (const chunk of file.iterator({ destroyOnReturn: false })) {
+                    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                    fileSize += bytes.length;
+                    if (fileSize > limit) throw new CoreError(enumCoreErrors.UNQUALIFIED_ERROR, 'File size exceeds the limit.');
+                    hash.update(bytes);
+                    for (let offset = 0; offset < bytes.length;) {
+                        const length = Math.min(bytes.length - offset, partSize - buffered);
+                        chunks.push(bytes.subarray(offset, offset + length));
+                        offset += length;
+                        buffered += length;
+                        if (buffered === partSize) await flush();
+                    }
+                }
+                if (uploadID && buffered) await flush();
+                const result = uploadID
+                    ? await client.completeMultipartUpload(bucket, uri, uploadID, parts)
+                    : await client.putObject(bucket, uri, Buffer.concat(chunks, buffered));
+                return { etag: result.etag, fileSize, hash: hash.digest('hex') };
+            } catch (error) {
+                if (uploadID) await client.abortMultipartUpload(bucket, uri, uploadID).catch(err => Logger.error(err));
+                throw error;
+            }
+        });
+    }
+
+    public async discardUpload(bucketId: string, uri: string) {
+        await this.client?.removeObject(bucketId.toLowerCase(), uri).catch(err => Logger.error(err));
+    }
+
+    private async prepareUpload(bucketId: string, uri: string) {
         if (!this.client) {
             throw new Error('Connection failed.');
         }
@@ -66,8 +128,7 @@ export class ObjectStore {
         if (fileExists) {
             throw new Error(`File "${uri}" of bucket "${bucketId}" already exists.`);
         }
-        const result = await this.client.putObject(lowerCaseBucketId, uri, fileStream, size);
-        return result.etag;
+        return this.client;
     }
 
     public async copyObject(sourceBucket: string, sourceUri: string, targetBucket: string, targetUri: string) {
