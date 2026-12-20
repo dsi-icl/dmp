@@ -92,7 +92,7 @@ if (global.hasMinio) {
         const routed = jest.fn();
 
         beforeAll(() => {
-            app.get('*', (req, res) => {
+            app.get('/{*path}', (req, res) => {
                 routed(req.url);
                 res.sendStatus(204);
             });
