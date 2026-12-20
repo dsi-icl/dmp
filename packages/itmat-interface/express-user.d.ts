@@ -12,7 +12,7 @@ declare global {
             originalname: string;
             encoding: string;
             mimetype: string;
-            buffer: Buffer;
+            path: string;
             size: number;
         }
 

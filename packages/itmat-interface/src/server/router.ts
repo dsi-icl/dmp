@@ -15,9 +15,9 @@ import { FileUploadSchema, IUserConfig, enumConfigType, enumUserTypes } from '@i
 import { IConfiguration } from '@itmat-broker/itmat-cores';
 import { userLoginUtils } from '../utils/userLoginUtils';
 import * as trpcExpress from '@trpc/server/adapters/express';
-import { tokenAuthentication, uploadFileData } from './commonMiddleware';
+import { temporaryFiles, tokenAuthentication, uploadFileData } from './commonMiddleware';
 import multer from 'multer';
-import { Readable } from 'stream';
+import { createReadStream } from 'node:fs';
 import { z } from 'zod';
 import { createtRPCContext } from '@itmat-broker/itmat-apis';
 import { APICalls } from './helper';
@@ -225,7 +225,7 @@ export class Router {
         });
 
         // trpc
-        const upload = multer();
+        const upload = multer({ storage: temporaryFiles });
         this.app.use(
             '/trpc',
             upload.any(), // Accept any field name for file uploads
@@ -242,14 +242,7 @@ export class Router {
                                 }
 
                                 transformedFiles[file.fieldname].push({
-                                    createReadStream: () => {
-                                        const readableStream = new Readable();
-                                        // eslint-disable-next-line @typescript-eslint/no-empty-function
-                                        readableStream._read = () => { }; // No-op _read method
-                                        readableStream.push(file.buffer);
-                                        readableStream.push(null); // Signify the end of the stream
-                                        return readableStream;
-                                    },
+                                    createReadStream: () => createReadStream(file.path),
                                     filename: file.originalname,
                                     mimetype: file.mimetype,
                                     encoding: file.encoding,

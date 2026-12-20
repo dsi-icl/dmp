@@ -101,18 +101,16 @@ export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IFi
             setIsUploading(true);
             const formData = new FormData();
 
-            // Append file
-            if (fileList.length > 0) {
-                formData.append('file', fileList[0]);
-            }
-
-            // Append additional fields
+            // Send the study first so the server can stream directly to its bucket.
             formData.append('fieldId', String(variables.fieldId));
             formData.append('studyId', String(variables.studyId));
             formData.append('properties', JSON.stringify({
                 ...variables,
                 FileName: fileList[0]?.name || 'unknown'
             }));
+            if (fileList.length > 0) {
+                formData.append('file', fileList[0]);
+            }
             // Axios request
             const response = await axios.post('/trpc/data.uploadStudyFileData', formData, {
                 headers: {
