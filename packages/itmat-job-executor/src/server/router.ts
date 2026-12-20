@@ -1,6 +1,6 @@
 import timeout from 'connect-timeout';
 import express, { Express } from 'express';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 
 export class Router {
     private readonly app: Express;
