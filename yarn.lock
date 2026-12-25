@@ -8415,10 +8415,10 @@ hi-base32@0.7.0:
   resolved "https://registry.yarnpkg.com/hi-base32/-/hi-base32-0.7.0.tgz#0401e7723d66e6870b98727199b27bb26485333a"
   integrity sha512-RLo84abFuKxxuOgCPccX9KavwIRRu5MRj4vCtkjHLZpttEUUK2mr1rupnkzCNN7qQ5UWCmwuA3n8WSZZnzWwyg==
 
-highlight-words-core@^1.2.0:
-  version "1.2.3"
-  resolved "https://registry.yarnpkg.com/highlight-words-core/-/highlight-words-core-1.2.3.tgz#781f37b2a220bf998114e4ef8c8cb6c7a4802ea8"
-  integrity sha512-m1O9HW3/GNHxzSIXWw1wCNXXsgLlxrP0OI6+ycGUhiUHkikqW3OrwVHz+lxeNBe5yqLESdIcj8PowHQ2zLvUvQ==
+highlight-words-core@2.0.0:
+  version "2.0.0"
+  resolved "https://registry.yarnpkg.com/highlight-words-core/-/highlight-words-core-2.0.0.tgz#5f44b03e47a5c38f933b07d707b542418e53b9f5"
+  integrity sha512-dKFj8EZQ8yvU9b/88WGZGwsFC0wmKk5wEVOL4D4POzASma8Gct9LvWax6gPpIzBIF+z8N0si3t1mxyYxOHmjhw==
 
 hookified@^1.15.0, hookified@^1.15.1:
   version "1.15.1"
@@ -10112,11 +10112,6 @@ memfs@^4.43.1:
     thingies "^2.5.0"
     tree-dump "^1.0.3"
     tslib "^2.0.0"
-
-memoize-one@^4.0.0:
-  version "4.1.0"
-  resolved "https://registry.yarnpkg.com/memoize-one/-/memoize-one-4.1.0.tgz#a2387c58c03fff27ca390c31b764a79addf3f906"
-  integrity sha512-2GApq0yI/b22J2j9rhbrAlsHb0Qcz+7yWxeLG8h+95sl1XPUgeLimQSOdur4Vw7cUhrBHwaUZxWFZueojqNRzA==
 
 memory-pager@^1.0.2:
   version "1.5.0"
@@ -11867,13 +11862,12 @@ react-helmet-async@2.0.5:
     react-fast-compare "^3.2.2"
     shallowequal "^1.1.0"
 
-react-highlight-words@0.21.0:
-  version "0.21.0"
-  resolved "https://registry.yarnpkg.com/react-highlight-words/-/react-highlight-words-0.21.0.tgz#a109acdf7dc6fac3ed7db82e9cba94e8d65c281c"
-  integrity sha512-SdWEeU9fIINArEPO1rO5OxPyuhdEKZQhHzZZP1ie6UeXQf+CjycT1kWaB+9bwGcVbR0NowuHK3RqgqNg6bgBDQ==
+react-highlight-words@1.0.0:
+  version "1.0.0"
+  resolved "https://registry.yarnpkg.com/react-highlight-words/-/react-highlight-words-1.0.0.tgz#0459768f1476afc7e1f3a53ea32af98b8305af0b"
+  integrity sha512-783Dim5Q6X51x4yGlU2+XDr5L3r9P+3iI1zuRx4khbjqNOZObUoGOtZ5V7UdN8zrpz/IUo+cAdSoYJu4Y0Vo1w==
   dependencies:
-    highlight-words-core "^1.2.0"
-    memoize-one "^4.0.0"
+    highlight-words-core "2.0.0"
 
 react-is@^16.13.1:
   version "16.13.1"
