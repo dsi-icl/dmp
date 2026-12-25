@@ -10274,10 +10274,10 @@ mongodb-connection-string-url@^7.0.2:
     "@types/whatwg-url" "^13.0.0"
     whatwg-url "^15.0.1"
 
-mongodb-memory-server-core@12.0.0:
-  version "12.0.0"
-  resolved "https://registry.yarnpkg.com/mongodb-memory-server-core/-/mongodb-memory-server-core-12.0.0.tgz#fee3112f96d470aaaaf0cfc09ab8d5f9113203fe"
-  integrity sha512-YnCjNT53z1jI88RVlPb04w6z6DG1A5FnmOJtITISFQiAs0etbnyFPiDM6FycZTMwgsh/paEj6H9x+h4RT4B+0w==
+mongodb-memory-server-core@12.1.0:
+  version "12.1.0"
+  resolved "https://registry.yarnpkg.com/mongodb-memory-server-core/-/mongodb-memory-server-core-12.1.0.tgz#f6c42fff73c7bc05510c58706fb9d30b284554b6"
+  integrity sha512-Y/+rlP/0k2tVG+g6cRp5Xv8Mj/8pwBsgBd8XmSQrSvNITpGdIjFhrgt/0lgPkO8gs/JqErZJCM3Du1D206uL4A==
   dependencies:
     async-mutex "^0.5.0"
     camelcase "^6.3.0"
@@ -10287,17 +10287,17 @@ mongodb-memory-server-core@12.0.0:
     https-proxy-agent "^7.0.6"
     mongodb "^7.9.0"
     new-find-package-json "^2.0.0"
-    semver "^7.8.5"
+    semver "^7.8.6"
     tar-stream "^3.2.1"
     tslib "^2.9.1"
     yauzl "^3.4.0"
 
-mongodb-memory-server@12.0.0:
-  version "12.0.0"
-  resolved "https://registry.yarnpkg.com/mongodb-memory-server/-/mongodb-memory-server-12.0.0.tgz#fe644ac0b0ca877b53d1b18d008d3a9682240801"
-  integrity sha512-UQFK8yQ0CESLLdBn/NLLeyQ0fXRpjTEksKE4zGOdrtIiT+Ktdxsd517ceI/os6kIfbyVNFRD1icoTQSRjPW6xg==
+mongodb-memory-server@12.1.0:
+  version "12.1.0"
+  resolved "https://registry.yarnpkg.com/mongodb-memory-server/-/mongodb-memory-server-12.1.0.tgz#0451239d792b019ca9ef1a34a2977a4684cc1e32"
+  integrity sha512-URd78JJmwM5gzid/cJz/QH6RR53nOYQTygTxVEOGs+FIiiicY37oKwv9ak9xU2LBuNL70SZJobzuaPlxnPBsdg==
   dependencies:
-    mongodb-memory-server-core "12.0.0"
+    mongodb-memory-server-core "12.1.0"
     tslib "^2.9.1"
 
 mongodb@7.10.1, mongodb@^7.9.0:
@@ -13590,7 +13590,7 @@ tsconfig-paths@4.2.0, tsconfig-paths@^4.1.2:
     minimist "^1.2.6"
     strip-bom "^3.0.0"
 
-tslib@2.9.1, tslib@^2.9.1:
+tslib@2.9.1, tslib@^2.0.0, tslib@^2.0.1, tslib@^2.0.3, tslib@^2.1.0, tslib@^2.3.0, tslib@^2.4.0, tslib@^2.8.1, tslib@^2.9.1:
   version "2.9.1"
   resolved "https://registry.yarnpkg.com/tslib/-/tslib-2.9.1.tgz#8986213ba2f17f38ba39a7c43d0e565a9134ff5f"
   integrity sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==
@@ -13599,11 +13599,6 @@ tslib@^1.8.1, tslib@^1.9.3:
   version "1.14.1"
   resolved "https://registry.yarnpkg.com/tslib/-/tslib-1.14.1.tgz#cf2d38bdc34a134bcaf1091c41f6619e2f672d00"
   integrity sha512-Xni35NKzjgMrwevysHTCArtLDpPvye8zV/0E4EyYn43P7/7qvQwPh9BGkHewbMulVntbigmcT7rdX3BNo9wRJg==
-
-tslib@^2.0.0, tslib@^2.0.1, tslib@^2.0.3, tslib@^2.1.0, tslib@^2.3.0, tslib@^2.4.0, tslib@^2.8.1:
-  version "2.8.1"
-  resolved "https://registry.yarnpkg.com/tslib/-/tslib-2.8.1.tgz#612efe4ed235d567e8aba5f2a5fab70280ade83f"
-  integrity sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==
 
 tsutils@^3.21.0:
   version "3.21.0"
