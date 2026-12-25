@@ -45,7 +45,7 @@
         "@nx/web": "24.1.1",
         "@nx/webpack": "24.1.1",
         "@nx/workspace": "24.1.1",
-        "@pmmmwh/react-refresh-webpack-plugin": "^0.5.15",
+        "@pmmmwh/react-refresh-webpack-plugin": "^0.6.3",
         "@svgr/webpack": "8.1.0",
         "@swc/cli": "0.8.2",
         "@swc/core": "1.16.31",
