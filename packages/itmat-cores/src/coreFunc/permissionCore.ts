@@ -95,6 +95,10 @@ export class PermissionCore {
      */
     public async checkFieldOrDataPermission(user: IUserWithoutToken, studyId: string, entry: Partial<IField> | Partial<IData>, permission: enumDataAtomicPermissions) {
         const roles = await this.getRolesOfUser(user, user.id, studyId);
+        return this.rolesAllowEntry(roles, entry, permission);
+    }
+
+    public rolesAllowEntry(roles: IRole[], entry: Partial<IField> | Partial<IData>, permission: enumDataAtomicPermissions) {
         const tags: boolean[] = [];
         for (const role of roles) {
             let tag = true;
