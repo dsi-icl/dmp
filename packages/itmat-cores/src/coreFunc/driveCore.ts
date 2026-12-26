@@ -58,8 +58,9 @@ export class DriveCore {
         }
 
         // check duplicates, there should not be a same folder in this path
-        const children = await this.db.collections.drives_collection.find({ 'parent': parent.id, 'life.deletedTime': null }).toArray();
-        if (children.filter(el => el.type === enumDriveNodeTypes.FOLDER).map(el => el.name).includes(folderName)) {
+        if (await this.db.collections.drives_collection.findOne({
+            'parent': parent.id, 'type': enumDriveNodeTypes.FOLDER, 'name': folderName, 'life.deletedTime': null
+        }, { projection: { _id: 1 } })) {
             throw new CoreError(
                 enumCoreErrors.CLIENT_MALFORMED_INPUT,
                 'Folder already exists.'
@@ -155,8 +156,9 @@ export class DriveCore {
         let fileEntry: IFile | null = null;
         if (file && fileType) {
             // check duplicates, there should not be a same folder in this path
-            const children = await this.db.collections.drives_collection.find({ 'parent': parentId, 'life.deletedTime': null }).toArray();
-            if (children.filter(el => el.type === enumDriveNodeTypes.FILE).map(el => el.name).includes(file?.filename)) {
+            if (await this.db.collections.drives_collection.findOne({
+                'parent': parentId, 'type': enumDriveNodeTypes.FILE, 'name': file.filename, 'life.deletedTime': null
+            }, { projection: { _id: 1 } })) {
                 throw new CoreError(
                     enumCoreErrors.CLIENT_MALFORMED_INPUT,
                     'File already exists.'
@@ -385,9 +387,9 @@ export class DriveCore {
                     metadata: {
                     }
                 };
-                const existingIds = drives.drives.map(el => el.id);
+                const existingIds = new Set(drives.drives.map(el => el.id));
                 for (const drive of resultObject[drives.managerId]) {
-                    if (!drive.parent || !existingIds.includes(drive.parent)) {
+                    if (!drive.parent || !existingIds.has(drive.parent)) {
                         drive.parent = rootDrive.id;
                         rootDrive.children.push(drive.id);
                     }
@@ -450,8 +452,9 @@ export class DriveCore {
         }
 
         if (name) {
-            const siblingNames = (await this.db.collections.drives_collection.find({ 'parent': drive.parent, 'life.deletedTime': null }).toArray()).map(el => el.name);
-            if (siblingNames.includes(name)) {
+            if (await this.db.collections.drives_collection.findOne({
+                'parent': drive.parent, 'name': name, 'life.deletedTime': null
+            }, { projection: { _id: 1 } })) {
                 throw new CoreError(
                     enumCoreErrors.CLIENT_MALFORMED_INPUT,
                     'Name already exists.'
@@ -464,8 +467,9 @@ export class DriveCore {
             setObj['description'] = description;
         }
 
+        let parentNode: IDrive | null = null;
         if (parentId) {
-            const parentNode = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null });
+            parentNode = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null });
             if (!parentNode) {
                 throw new CoreError(
                     enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
@@ -476,8 +480,8 @@ export class DriveCore {
         }
 
         if (children) {
-            const childrenDriveIds: string[] = (await this.db.collections.drives_collection.find({ 'life.deletedTime': null }).toArray()).map(el => el.id);
-            if (children.some(el => !childrenDriveIds.includes(el))) {
+            const ids = [...new Set(children)];
+            if (ids.length && await this.db.collections.drives_collection.countDocuments({ 'id': { $in: ids }, 'life.deletedTime': null }) !== ids.length) {
                 throw new CoreError(
                     enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
                     'Children do not exist.'
@@ -487,8 +491,8 @@ export class DriveCore {
         }
 
         if (sharedUsers) {
-            const userIds: string[] = (await this.db.collections.users_collection.find({ 'life.deletedTime': null }).toArray()).map(el => el.id);
-            if (sharedUsers.map(el => el.iid).some(el => !userIds.includes(el))) {
+            const ids = [...new Set(sharedUsers.map(user => user.iid))];
+            if (ids.length && await this.db.collections.users_collection.countDocuments({ 'id': { $in: ids }, 'life.deletedTime': null }) !== ids.length) {
                 throw new CoreError(
                     enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
                     'Shared users do not exist.'
@@ -511,60 +515,22 @@ export class DriveCore {
             returnDocument: 'after'
         });
 
-
-        // update children drive parameters
-        const driveIds: string[] = [];
+        const drives = sharedUsers || managerId ? await this.getDriveTree(drive) : [drive];
+        const driveIds = drives.map(node => node.id);
         if (sharedUsers || managerId) {
-            await this.recursiveFindDrives(drive, [], driveIds);
-            const setObjTmp: UpdateFilter<IDrive> = {};
-            if (sharedUsers) {
-                setObjTmp['sharedUsers'] = sharedUsers;
-            }
-            if (managerId) {
-                setObjTmp['managerId'] = managerId;
-            }
-            await this.db.collections.drives_collection.updateMany({
-                id: { $in: driveIds }
-            }, {
-                $set: setObjTmp
-            });
-        } else {
-            driveIds.push(driveId);
+            const changes: Partial<IDrive> = {};
+            if (sharedUsers) changes.sharedUsers = sharedUsers;
+            if (managerId) changes.managerId = managerId;
+            await this.db.collections.drives_collection.updateMany({ id: { $in: driveIds } }, { $set: changes });
         }
 
-        // for mv command, edit parent
-        if (parentId) {
-            const parentNode = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null });
-            if (parentNode) {
-                await this.db.collections.drives_collection.findOneAndUpdate({ id: parentId }, {
-                    $push: {
-                        children: driveId
-                    }
-                });
-                // update children path
-                for (const childId of driveIds) {
-                    const childNode = await this.db.collections.drives_collection.findOne({ id: childId });
-                    if (!childNode) {
-                        continue;
-                    }
-                    // update path
-                    const path = childNode.path;
-                    while (path.length) {
-                        if (path[0] !== driveId) {
-                            path.shift();
-                        }
-                        else {
-                            break;
-                        }
-                    }
-                    const newPath = parentNode.path.concat(path);
-                    await this.db.collections.drives_collection.findOneAndUpdate({ id: childId }, {
-                        $set: {
-                            path: newPath
-                        }
-                    });
-                }
-            }
+        if (parentNode) {
+            await this.db.collections.drives_collection.updateOne({ id: parentNode.id }, { $push: { children: driveId } });
+            await this.db.collections.drives_collection.bulkWrite(drives.map(node => {
+                const start = node.path.indexOf(driveId);
+                const path = parentNode.path.concat(start < 0 ? [] : node.path.slice(start));
+                return { updateOne: { filter: { id: node.id }, update: { $set: { path } } } };
+            }));
         }
 
         if (!updated) {
@@ -614,9 +580,7 @@ export class DriveCore {
         const userConfig = (await this.db.collections.configs_collection.findOne({ type: enumConfigType.USERCONFIG, key: requester.id }))?.properties ?? defaultSettings.userConfig;
 
         // update children drive parameters
-        const driveIds: string[] = [];
-        await this.recursiveFindDrives(driveToCopy, [], driveIds);
-        const drives = await this.db.collections.drives_collection.find({ id: { $in: driveIds } }).toArray() ?? [];
+        const drives = await this.getDriveTree(driveToCopy);
 
         // check the size of the files does not exceed the limit
         const aggregationResult = await this.db.collections.files_collection.aggregate([
@@ -636,7 +600,10 @@ export class DriveCore {
             .map(el => el.fileId)
             .filter((id): id is string => id !== null);  // Filter out null values
 
-        const files = await this.db.collections.files_collection.find({ id: { $in: fileIds } }).toArray();
+        const files = await this.db.collections.files_collection.find({ id: { $in: fileIds } }, {
+            projection: { _id: 0, id: 1, fileSize: 1, uri: 1 }
+        }).toArray();
+        const filesById = new Map(files.map(file => [file.id, file]));
 
         const totalFilesSize = files.reduce((acc, el) => acc + el.fileSize, 0);
         if (totalFilesSize > userRepoRemainingSpace) {
@@ -665,7 +632,7 @@ export class DriveCore {
             let newFileUri: string | null = null;
             if (drive.fileId !== null) {
                 newFileUri = uuid();
-                const file = await this.db.collections.files_collection.findOne({ id: drive.fileId });
+                const file = filesById.get(drive.fileId);
                 if (!file) {
                     continue;
                 }
@@ -756,35 +723,38 @@ export class DriveCore {
         return drive;
     }
 
-    public async recursiveFindDrives(root: IDrive, driveFileIds: string[], driveIds: string[]) {
-        /**
-         * Recursive find the files and file nodes that are in the same tree.
-         *
-         * @param root - The root from which to start.
-         * @param filesList - The ids of the files that belongs to this root.
-         * @param nodesList - The ids of the file nodes that belongs to this root.
-         *
-         * @return null
-         */
-        if (!root) {
-            return;
+    private async getDriveTree(root: IDrive) {
+        const nodes = new Map([[root.id, root]]);
+        let level = [root];
+        while (level.length) {
+            const ids = level.flatMap(node => node.type === enumDriveNodeTypes.FOLDER ? node.children : [])
+                .filter(id => !nodes.has(id));
+            if (!ids.length) break;
+            level = await this.db.collections.drives_collection.find({ 'id': { $in: ids }, 'life.deletedTime': null }).toArray();
+            for (const node of level) nodes.set(node.id, node);
         }
-        driveIds.push(root.id);
-        if (root.type === enumDriveNodeTypes.FILE && root.fileId) {
-            driveFileIds.push(root.fileId);
-            return;
-        }
-        if (root.type === enumDriveNodeTypes.FOLDER) {
-            for (const child of root.children) {
-                const thisDrive = await this.db.collections.drives_collection.findOne({ 'id': child, 'life.deletedTime': null });
-                if (!thisDrive) {
-                    continue;
-                } else {
-                    await this.recursiveFindDrives(thisDrive, driveFileIds, driveIds);
-                }
+
+        // MongoDB does not guarantee $in order. Return the original depth-first child order.
+        const drives: IDrive[] = [];
+        const pending = [root.id];
+        for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
+            const node = nodes.get(id);
+            if (!node) continue;
+            nodes.delete(id);
+            drives.push(node);
+            if (node.type === enumDriveNodeTypes.FOLDER) {
+                for (let i = node.children.length - 1; i >= 0; i--) pending.push(node.children[i]);
             }
         }
-        return;
+        return drives;
+    }
+
+    public async recursiveFindDrives(root: IDrive, driveFileIds: string[], driveIds: string[]) {
+        if (!root) return;
+        for (const node of await this.getDriveTree(root)) {
+            driveIds.push(node.id);
+            if (node.type === enumDriveNodeTypes.FILE && node.fileId) driveFileIds.push(node.fileId);
+        }
     }
 
     /**
@@ -810,30 +780,28 @@ export class DriveCore {
             );
         }
 
-        const userIds: IDrivePermission[] = [];
-        for (const email of userEmails) {
-            const user = await this.db.collections.users_collection.findOne({ 'email': email, 'life.deletedTime': null });
-            if (!user) {
-                continue;
-            }
-            userIds.push({
-                iid: user.id,
-                read: permissions.read,
-                write: permissions.write,
-                delete: permissions.delete
-            });
+        const drives = await this.getDriveTree(drive);
+        const isAdmin = requester.type === enumUserTypes.ADMIN;
+        if (!isAdmin && drives.some(node => node.managerId !== requester.id)) {
+            throw new CoreError(enumCoreErrors.NO_PERMISSION_ERROR, enumCoreErrors.NO_PERMISSION_ERROR);
         }
 
-        // find and update all recursive drives
-        const driveIds: string[] = [];
-        await this.recursiveFindDrives(drive, [], driveIds);
-        for (const driveId of driveIds) {
-            const drive = await this.db.collections.drives_collection.findOne({ 'id': driveId, 'life.deletedTime': null });
-            if (!drive) {
-                continue;
-            }
-            await this.editDrive(requester, driveId, undefined, undefined, undefined, undefined, undefined, userIds);
+        const users = await this.db.collections.users_collection.find({
+            'email': { $in: userEmails }, 'life.deletedTime': null
+        }, { projection: { _id: 0, email: 1, id: 1 } }).toArray();
+        const idsByEmail = new Map(users.map(user => [user.email, user.id]));
+        const sharedUsers: IDrivePermission[] = [];
+        for (const email of userEmails) {
+            const iid = idsByEmail.get(email);
+            if (iid !== undefined) sharedUsers.push({ ...permissions, iid });
         }
+
+        const driveIds = drives.map(node => node.id);
+        await this.db.collections.drives_collection.updateMany({
+            'id': { $in: driveIds },
+            'life.deletedTime': null,
+            ...(!isAdmin && { managerId: requester.id })
+        }, { $set: { sharedUsers } });
         return driveIds;
     }
 }
