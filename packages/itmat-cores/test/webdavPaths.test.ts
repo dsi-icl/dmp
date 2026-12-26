@@ -19,7 +19,7 @@ function setup() {
         node('src', 'Public', 'hidden'), node('file', 'results.csv', 'hidden', 'src')
     ];
     const drive = {
-        getDrives: jest.fn().mockResolvedValue({ me: mine, alice: shared }),
+        getDrives: jest.fn(async (_user, _root, scope): Promise<Record<string, typeof mine>> => scope === 'own' ? { me: mine } : { alice: shared }),
         copyDrive: jest.fn(), editDrive: jest.fn(), deleteDrive: jest.fn(), createDriveFolder: jest.fn()
     };
     const find = jest.fn().mockReturnValue({
@@ -73,15 +73,17 @@ test.each(['_copy', '_move'] as const)('%s resolves both paths from a single dri
     await fs[method](path('/My Drive/From/same.csv'), path('/My Drive/To/Out/same.csv'), info, cb);
     expect(cb).toHaveBeenCalledWith(undefined, true);
     expect(drive.getDrives).toHaveBeenCalledTimes(1);
+    expect(drive.getDrives).toHaveBeenCalledWith(user, undefined, 'own');
     if (method === '_copy') expect(drive.copyDrive).toHaveBeenCalledWith(user, 'source', 'out');
     else expect(drive.editDrive).toHaveBeenCalledWith(user, 'source', undefined, undefined, undefined, 'out');
 });
 
 test('does not query users when nothing is shared', async () => {
     const { fs, drive, find } = setup();
-    drive.getDrives.mockResolvedValue({ me: [] });
+    drive.getDrives.mockResolvedValue({});
     const cb = jest.fn();
     await fs._readDir(path('/Shared'), info, cb);
+    expect(drive.getDrives).toHaveBeenCalledWith(user, undefined, 'shared');
     expect(cb).toHaveBeenCalledWith(undefined, []);
     expect(find).not.toHaveBeenCalled();
 });

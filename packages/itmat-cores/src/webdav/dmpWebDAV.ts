@@ -59,13 +59,13 @@ export class DMPFileSystem extends webdav.FileSystem {
     }
 
     private async ownDrives(user: IUserWithoutToken) {
-        const drives = await this.driveCore.getDrives(user);
+        const drives = await this.driveCore.getDrives(user, undefined, 'own');
         return indexDrives(drives[user.id] ?? []);
     }
 
     private async sharedDrives(user: IUserWithoutToken, ownerName?: string) {
-        const drives = await this.driveCore.getDrives(user);
-        const ownerIds = Object.keys(drives).filter(id => id !== user.id);
+        const drives = await this.driveCore.getDrives(user, undefined, 'shared');
+        const ownerIds = Object.keys(drives);
         if (!ownerIds.length) return [];
         const users = await this.db.collections.users_collection.find({
             'id': { $in: ownerIds }, 'life.deletedTime': null

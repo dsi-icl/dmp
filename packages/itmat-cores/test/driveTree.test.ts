@@ -68,6 +68,52 @@ afterAll(async () => {
     await server?.stop();
 });
 
+test('lists a single owner across cursor batches even when the combined drive exceeds 16 MiB', async () => {
+    const notes = 'x'.repeat(1024 * 1024);
+    const sharedUsers = ['alice', 'bob'].map(iid => ({ iid, ...permissions }));
+    const files = Array.from({ length: 17 }, (_, i) => ({
+        ...node('shared-' + i, [], 'private', 'file-' + i), sharedUsers, metadata: { notes }
+    }));
+    await client.db().collection('drives').insertMany(files);
+    const drives = await core.getDrives({ ...owner, id: 'alice' });
+    expect(Object.keys(drives)).toEqual([owner.id]);
+    const nodes = drives[owner.id];
+    expect(nodes).toHaveLength(files.length + 1);
+    const listed = nodes.slice(0, -1);
+    const ids = listed.map(file => file.id);
+    expect(new Set(ids)).toEqual(new Set(files.map(file => file.id)));
+    expect(nodes.at(-1)).toMatchObject({ id: 'shared_by_owner', children: ids });
+    for (const file of listed) {
+        expect(file.parent).toBe('shared_by_owner');
+        expect(file.sharedUsers).toEqual([sharedUsers[0]]);
+        expect(file.metadata['notes']).toHaveLength(notes.length);
+    }
+});
+
+test('scopes WebDAV reads without changing the combined listing or who sees other recipients', async () => {
+    const sharedUsers = ['alice', owner.id].map(iid => ({ iid, ...permissions }));
+    const drives = client.db().collection('drives');
+    await drives.insertMany([
+        { ...node('base', ['root']), parent: null, sharedUsers },
+        { ...node('shared', ['child']), managerId: 'bob', sharedUsers },
+        { ...node('child', [], 'shared'), managerId: 'bob', sharedUsers },
+        { ...node('private', []), managerId: 'bob' }
+    ]);
+    const all = await core.getDrives(owner);
+    expect(all[owner.id].find(d => d.id === 'base')?.sharedUsers).toEqual(sharedUsers);
+    const bob = all['bob'];
+    expect(bob.map(d => d.id).sort()).toEqual(['child', 'shared', 'shared_by_bob']);
+    expect(bob.find(d => d.id === 'shared')?.sharedUsers).toEqual([sharedUsers[1]]);
+    expect(bob.find(d => d.id === 'child')?.parent).toBe('shared');
+    expect(bob.at(-1)?.children).toEqual(['shared']);
+    expect(await core.getDrives(owner, undefined, 'own')).toEqual({ owner: all[owner.id] });
+    const shared = await core.getDrives(owner, undefined, 'shared');
+    expect(Object.keys(shared)).toEqual(['bob']);
+    expect(shared['bob'].map(d => d.id).sort()).toEqual(bob.map(d => d.id).sort());
+    const admin = await core.getDrives({ ...owner, type: enumUserTypes.ADMIN });
+    expect(admin['bob'].find(d => d.id === 'shared')?.sharedUsers).toEqual(sharedUsers);
+});
+
 test('shares one tree in depth-first order without updating each subtree again', async () => {
     const ids = await core.shareDriveToUserViaEmail(owner, ['b@example.test', 'old@example.test', 'a@example.test', 'b@example.test'], 'root', permissions);
     expect(ids).toEqual(['root', 'z', 'right', 'a', 'left']);
