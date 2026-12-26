@@ -573,11 +573,9 @@ export class DataCore {
         }
         const fieldIds = [...new Set(data.map(clip => clip.fieldId))];
         const availableFields = await this.readStudyFields(roles, studyId, availableDataVersions, fieldIds);
-        const availableFieldsMapping: Record<string, IField> = availableFields.reduce((acc: Record<string, IField>, el: IField) => {
-            acc[el.fieldId] = el;
-            return acc;
-        }, {});
-
+        const fields = new Map(availableFields.map(field => [field.fieldId, field]));
+        const categoryCodes = new Map<string, Set<string>>();
+        const canWrite = this.permissionCore.createEntryPermissionChecker(roles, enumDataAtomicPermissions.WRITE);
 
         const studyConfig = ((await this.db.collections.configs_collection.findOne({ type: enumConfigType.STUDYCONFIG, key: studyId }))?.properties ?? defaultSettings.studyConfig) as IStudyConfig;
 
@@ -588,13 +586,13 @@ export class DataCore {
         let counter = -1; // index of the data
         for (const dataClip of data) {
             counter++;
-            const hasPermission = this.permissionCore.rolesAllowEntry(roles, dataClip, enumDataAtomicPermissions.WRITE);
-            if (!hasPermission) {
+            if (!canWrite(dataClip)) {
                 response.push(makeGenericResponse(counter.toString(), false, enumCoreErrors.NO_PERMISSION_ERROR, enumCoreErrors.NO_PERMISSION_ERROR));
                 continue;
             }
 
-            if (!(dataClip.fieldId in availableFieldsMapping)) {
+            const field = fields.get(dataClip.fieldId);
+            if (!field) {
                 response.push(makeGenericResponse(counter.toString(), false, enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY, `Field ${dataClip.fieldId}: Field not found`));
                 continue;
             }
@@ -605,12 +603,6 @@ export class DataCore {
             if (dataClip.value.toString() === studyConfig.defaultRepresentationForMissingValue) {
                 parsedValue = studyConfig.defaultRepresentationForMissingValue;
             } else {
-                if (!(dataClip.fieldId in availableFieldsMapping)) {
-                    error = makeGenericResponse(counter.toString(), false, enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY, `Field ${dataClip.fieldId}: Field not found`);
-                    response.push(error);
-                    continue;
-                }
-                const field = availableFieldsMapping[dataClip.fieldId];
                 switch (field.dataType) {
                     case enumDataTypes.DECIMAL: {// decimal
                         if (typeof (dataClip.value) !== 'string') {
@@ -679,15 +671,21 @@ export class DataCore {
                         break;
                     }
                     case enumDataTypes.CATEGORICAL: {
-                        if (!(availableFieldsMapping[dataClip.fieldId].categoricalOptions)) {
+                        if (!field.categoricalOptions) {
                             error = makeGenericResponse(counter.toString(), false, enumCoreErrors.CLIENT_MALFORMED_INPUT, `Field ${dataClip.fieldId}: Cannot parse as categorical, possible values not defined.`);
                             break;
                         }
-                        if (!((availableFieldsMapping[dataClip.fieldId].categoricalOptions as ICategoricalOption[]).map((el) => el.code).includes(dataClip.value?.toString()))) {
+                        let codes = categoryCodes.get(field.fieldId);
+                        if (!codes) {
+                            codes = new Set(field.categoricalOptions.map(option => option.code));
+                            categoryCodes.set(field.fieldId, codes);
+                        }
+                        const code = dataClip.value.toString();
+                        if (!codes.has(code)) {
                             error = makeGenericResponse(counter.toString(), false, enumCoreErrors.CLIENT_MALFORMED_INPUT, `Field ${dataClip.fieldId}: Cannot parse as categorical, value not in value list.`);
                             break;
                         } else {
-                            parsedValue = dataClip.value?.toString();
+                            parsedValue = code;
                         }
                         break;
                     }
@@ -696,7 +694,7 @@ export class DataCore {
                         break;
                     }
                 }
-                const verifier = availableFieldsMapping[dataClip.fieldId].verifier;
+                const verifier = field.verifier;
                 if (verifier && verifier.length) {
                     const resEach: boolean[] = [];
                     for (let i = 0; i < verifier.length; i++) {
