@@ -111,9 +111,14 @@ test('keeps upload options and role restrictions separate across fields, rows an
     const siteB = { permission: 6, fields: ['^choice2$'], dataProperties: { site: ['^B$'] } };
     const clip = { fieldId: 'choice1', value: '01', properties: { site: 'A' } };
     const second = { fieldId: 'choice2', value: '1', properties: { site: 'B' } };
+    const siteVerifier = [[{ formula: { type: 'SELF' }, condition: 'string:=', value: 'A' }]];
     try {
         await db.collection('fields').insertMany([
-            { ...field, fieldId: 'choice1', categoricalOptions: [{ code: '01' }] },
+            {
+                ...field, fieldId: 'choice1', description: 'Category', verifier: [],
+                properties: [{ name: 'site', description: 'Study site', required: true, verifier: siteVerifier }],
+                categoricalOptions: [{ code: '01', description: 'First option', life, metadata: {} }]
+            },
             { ...field, fieldId: 'choice2', categoricalOptions: [{ code: '1' }] }
         ]);
         await db.collection('roles').insertMany([
@@ -132,6 +137,13 @@ test('keeps upload options and role restrictions separate across fields, rows an
             { id: '4', successful: false, code: enumCoreErrors.NO_PERMISSION_ERROR },
             { id: '5', successful: true }
         ]);
+        expect(fieldResults).toContainEqual({
+            fieldId: 'choice1', dataType: enumDataTypes.CATEGORICAL, verifier: [],
+            properties: [{ name: 'site', required: true, verifier: siteVerifier }],
+            categoricalOptions: [{ code: '01' }]
+        });
+        const [definition] = await core.getStudyFields(writer, studyId, 'v1', [clip.fieldId]);
+        expect(definition.categoricalOptions?.[0].description).toBe('First option');
         await db.collection('fields').updateOne({ studyId, fieldId: clip.fieldId }, { $set: { categoricalOptions: [{ code: '2' }] } });
         expect(await core.uploadData(writer, studyId, [clip, { ...clip, value: '2' }])).toMatchObject([
             { successful: false, code: enumCoreErrors.CLIENT_MALFORMED_INPUT }, { successful: true }
