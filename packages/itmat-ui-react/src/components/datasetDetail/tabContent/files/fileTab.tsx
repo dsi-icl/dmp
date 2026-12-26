@@ -333,7 +333,7 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
             dataIndex: 'delete',
             key: 'delete',
             render: (__unused__value, record) => {
-                return <Button danger onClick={() => deleteFile.mutate({ fileId: record.id })}>Delete</Button>;
+                return <Button danger onClick={() => deleteFile.mutate({ studyId: study.id, fileId: record.id })}>Delete</Button>;
             }
         });
     }
