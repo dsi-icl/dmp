@@ -1,0 +1,73 @@
+/** @jest-environment node */
+import { DataTransformationCore } from '../src/coreFunc/transformationCore';
+import { UtilsCore } from '../src/coreFunc/utilsCore';
+
+const core = new DataTransformationCore(new UtilsCore());
+const group = (keys: string[], skipUnmatch = false) => ({ operationName: 'GROUP', params: { keys, skipUnmatch } });
+const leaveOne = (isDescend: boolean) => ({
+    operationName: 'LEAVEONE',
+    params: { scoreFormula: { type: 'VARIABLE', value: 'score' }, isDescend }
+});
+
+test('selects a row from a group too large to pass as function arguments', () => {
+    const rows = Array.from({ length: 200000 }, (_, score) => ({ score }));
+    const result = core.transformationCompose(rows, [group([]), leaveOne(true)]);
+    expect(result).toEqual([rows[rows.length - 1]]);
+});
+
+test('groups nested properties once and keeps missing rows separate at the end', () => {
+    const first = { properties: { subject: 'A', visit: 0 } };
+    const missing = { properties: { subject: 'A' } };
+    const other = { properties: { subject: 'B', visit: 0 } };
+    const empty = { properties: null };
+    const last = { properties: { subject: 'A', visit: 0 }, score: 1 };
+    const rows = [first, missing, other, empty, last, {}];
+    const keys = ['properties.subject', 'properties.visit'];
+    const matched = [[first, last], [other], [empty]];
+    expect(core.transformationCompose(rows, [group(keys)])).toEqual([...matched, [missing], [{}]]);
+    expect(core.transformationCompose(rows, [group(keys, true)])).toEqual(matched);
+});
+
+test('joins rows in group order without changing inputs or losing literal column names', () => {
+    const a = { subject: '10', first: 1, shared: 'old' };
+    const b = { subject: '2', first: 2 };
+    const c = { subject: '10', second: 3, shared: 'new', ['__proto__']: 'column' };
+    const result = core.transformationCompose([a, b, c], [group(['subject']), { operationName: 'JOIN', params: {} }]);
+    expect(result).toStrictEqual([{ ...b }, { ...a, ...c }]);
+    expect(result[1]).toHaveProperty('__proto__', 'column');
+    expect(a).toEqual({ subject: '10', first: 1, shared: 'old' });
+    expect(result[0]).not.toBe(b);
+});
+
+test.each([true, false])('selects the first tied score and preserves missing scores (descending: %s)', descending => {
+    const rows = [
+        { id: 'a', score: 3 }, { id: 'a', score: -1 }, { id: 'a', score: 3 }, { id: 'a', score: -1 },
+        { id: 'b', score: 0 }, { id: 'b' }, { id: 'c', score: '2' }, { id: 'c', score: 2 }
+    ];
+    const result = core.transformationCompose(rows, [group(['id']), leaveOne(descending)]);
+    expect(result[0]).toBe(rows[descending ? 0 : 1]);
+    expect(result[1]).toBeUndefined();
+    expect(result[2]).toBe(rows[7]);
+});
+
+test('concatenates only requested columns and expands each row with its own shared keys', () => {
+    const rows = [{ id: 'a', x: 1, y: 3 }, { id: 'a', x: 2, y: 4 }, { id: 'b', x: 5, site: 'B' }];
+    const concat = { operationName: 'CONCAT', params: { concatKeys: ['x', 'y'] } };
+    const grouped = [group(['id']), concat];
+    expect(core.transformationCompose(rows, grouped)).toStrictEqual([
+        { id: 'a', x: [1, 2], y: [3, 4] }, { id: 'b', x: [5], site: 'B' }
+    ]);
+    const expand = { operationName: 'DECONCAT', params: { deconcatKeys: ['x', 'y'], matchMode: 'sequential' } };
+    expect(core.transformationCompose(rows, [...grouped, expand])).toStrictEqual([
+        [rows[0], rows[1]], [{ ...rows[2], y: undefined }]
+    ]);
+});
+
+test('keeps combination order, shared columns and empty products when expanding arrays', () => {
+    const rows = [{ id: 'a', x: [1, 2], y: [3, 4] }, { id: 'b', x: [], y: [5] }];
+    const expand = { operationName: 'DECONCAT', params: { deconcatKeys: ['x', 'y'] } };
+    expect(core.transformationCompose(rows, [expand])).toStrictEqual([[
+        { id: 'a', x: 1, y: 3 }, { id: 'a', x: 1, y: 4 },
+        { id: 'a', x: 2, y: 3 }, { id: 'a', x: 2, y: 4 }
+    ], []]);
+});
