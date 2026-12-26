@@ -1213,6 +1213,40 @@ if (global.hasMinio) {
             const data = await db.collections.data_collection.find({ studyId: study.id }).toArray();
             expect(data).toHaveLength(0);
         });
+        describe('deleteFile', () => {
+            const fileId = uuid();
+            const properties = { SubjectId: 'S1' };
+
+            beforeEach(async () => {
+                await db.collections.data_collection.insertOne({
+                    id: uuid(), studyId: study.id, fieldId: '1', value: fileId, properties,
+                    dataVersion: null, life: study.life, metadata: {}
+                });
+            });
+
+            test.each([true, false])('marks the file as deleted (study provided: %s)', async (scoped) => {
+                const response = await authorisedUser.post('/trpc/data.deleteFile')
+                    .send(scoped ? { studyId: study.id, fileId } : { fileId });
+                expect(response.status).toBe(200);
+                const marker = await db.collections.data_collection.findOne({ value: null });
+                expect(marker).toMatchObject({ studyId: study.id, fieldId: '1', properties });
+            });
+
+            test('does not fall back to a file in another study', async () => {
+                const response = await authorisedUser.post('/trpc/data.deleteFile')
+                    .send({ studyId: uuid(), fileId });
+                expect(response.status).toBe(400);
+                expect(response.body.error.message).toBe('Data entry not found.');
+                expect(await db.collections.data_collection.countDocuments()).toBe(1);
+            });
+
+            test('still requires study manager permissions', async () => {
+                const response = await user.post('/trpc/data.deleteFile').send({ studyId: study.id, fileId });
+                expect(response.body.error.message).toBe(enumCoreErrors.NO_PERMISSION_ERROR);
+                expect(await db.collections.data_collection.countDocuments()).toBe(1);
+            });
+        });
+
         test('Delete a data clip', async () => {
             await authorisedUser.post('/trpc/data.createStudyField')
                 .send({

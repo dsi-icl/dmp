@@ -308,16 +308,18 @@ export class DataRouter {
             }),
 
             /**
-             * Get the file of a study.
+             * Delete a file from a study.
              *
              * @param fileId - The id of the file.
+             * @param studyId - The study to search. Omitted by older clients.
              *
-             * @return IFile - The object of IFile.
+             * @return IGenericResponse - The result of the deletion.
              */
             deleteFile: this.baseProcedure.input(z.object({
-                fileId: z.string()
+                fileId: z.string(),
+                studyId: z.optional(z.string().min(1))
             })).mutation(async (opts) => {
-                return await this.dataCore.deleteFile(opts.ctx.req.user, opts.input.fileId);
+                return await this.dataCore.deleteFile(opts.ctx.req.user, opts.input.fileId, opts.input.studyId);
             }),
             /**
              * Get the summary of a study.

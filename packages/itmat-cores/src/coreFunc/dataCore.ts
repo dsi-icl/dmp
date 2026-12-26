@@ -1578,15 +1578,19 @@ export class DataCore {
     }
 
     /**
-     * Delete a file from Id.
+     * Delete a file by id.
      *
      * @param requester - The requester.
      * @param fileId - The id of the file.
+     * @param studyId - The study to search. Omitted by older clients.
      *
      * @returns - The object of IGenericResponse.
      */
-    public async deleteFile(requester: IUserWithoutToken | undefined, fileId: string) {
-        const data = await this.db.collections.data_collection.findOne({ value: fileId });
+    public async deleteFile(requester: IUserWithoutToken | undefined, fileId: string, studyId?: string) {
+        const filter = studyId === undefined ? { value: fileId } : { studyId, value: fileId };
+        const data = await this.db.collections.data_collection.findOne(filter, {
+            projection: { _id: 0, studyId: 1, fieldId: 1, properties: 1 }
+        });
         if (!data) {
             throw new CoreError(
                 enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
