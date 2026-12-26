@@ -1,6 +1,6 @@
 import { CoreError, ILog, IUserWithoutToken, enumAPIResolver, enumCoreErrors, enumEventStatus, enumEventType, enumUserTypes } from '@itmat-broker/itmat-types';
 import { DBType } from '../database/database';
-import { Filter } from 'mongodb';
+import { Document, Filter } from 'mongodb';
 
 export class LogCore {
     db: DBType;
@@ -76,175 +76,57 @@ export class LogCore {
      *
      */
     public async getLogsSummary() {
-        const thirtyDaysInMilliseconds = 30 * 24 * 60 * 60 * 1000;
-        const startTime = Date.now() - thirtyDaysInMilliseconds;
-
-        const eventStatistics = await this.db.collections.log_collection.aggregate([
+        const dayMs = 86400000;
+        const dayCount = 30;
+        const startTime = Date.now() - dayCount * dayMs;
+        const rows = this.db.collections.log_collection.aggregate<{
+            _id: { event: string | null } | { requester: string | null };
+            days: { dayIndex: number; count: number }[];
+            count: number;
+            avgTimeConsumed: number | null;
+            stdDevTimeConsumed: number | null;
+        }>([
+            { $match: { 'life.createdTime': { $gte: startTime }, 'timeConsumed': { $ne: null } } },
             {
-                $match: {
-                    'life.createdTime': { $gte: startTime },
-                    'timeConsumed': { $ne: null } // Skip documents with null timeConsumed
+                $project: {
+                    _id: 0,
+                    timeConsumed: 1,
+                    dayIndex: { $trunc: { $divide: [{ $subtract: ['$life.createdTime', startTime] }, dayMs] } },
+                    series: [{ event: { $ifNull: ['$event', null] } }, { requester: { $ifNull: ['$requester', null] } }]
                 }
             },
-            {
-                $addFields: {
-                    dayIndex: {
-                        $trunc: {
-                            $divide: [
-                                { $subtract: ['$life.createdTime', startTime] },
-                                86400000  // Milliseconds in a day
-                            ]
-                        }
-                    }
-                }
-            },
+            { $unwind: '$series' },
             {
                 $group: {
-                    _id: { event: '$event', dayIndex: '$dayIndex' },
-                    countPerDay: { $sum: 1 },
+                    _id: { series: '$series', dayIndex: '$dayIndex' },
+                    count: { $sum: 1 },
                     avgTimeConsumed: { $avg: '$timeConsumed' },
                     stdDevTimeConsumed: { $stdDevSamp: '$timeConsumed' }
                 }
             },
             {
+                // Each active day has equal weight, regardless of how many calls it had.
                 $group: {
-                    _id: '$_id.event',
-                    totalEventCount: { $sum: '$countPerDay' },
-                    data: {
-                        $push: {
-                            dayIndex: '$_id.dayIndex',
-                            count: '$countPerDay'
-                        }
-                    },
+                    _id: '$_id.series',
+                    count: { $sum: '$count' },
+                    days: { $push: { dayIndex: '$_id.dayIndex', count: '$count' } },
                     avgTimeConsumed: { $avg: '$avgTimeConsumed' },
                     stdDevTimeConsumed: { $avg: '$stdDevTimeConsumed' }
                 }
             },
-            {
-                $project: {
-                    _id: 0,
-                    event: '$_id',
-                    count: '$totalEventCount',
-                    dailyCounts: {
-                        $map: {
-                            input: { $range: [0, 30] },  // From 0 to 29 (inclusive)
-                            as: 'dayIndex',
-                            in: {
-                                $let: {
-                                    vars: {
-                                        matchingDayData: {
-                                            $arrayElemAt: [
-                                                {
-                                                    $filter: {
-                                                        input: '$data',
-                                                        as: 'd',
-                                                        cond: { $eq: ['$$d.dayIndex', '$$dayIndex'] }
-                                                    }
-                                                },
-                                                0
-                                            ]
-                                        }
-                                    },
-                                    in: {
-                                        dayIndex: { $subtract: ['$$dayIndex', 29] }, // Shift to correct day range
-                                        count: { $ifNull: ['$$matchingDayData.count', 0] }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    avgTimeConsumed: 1,
-                    stdDevTimeConsumed: 1
-                }
-            },
-            {
-                $sort: { count: -1 }
-            }
-        ]).toArray();
+            { $sort: { count: -1 } }
+        ]);
 
-        const requesterStatistics = await this.db.collections.log_collection.aggregate([
-            {
-                $match: {
-                    'life.createdTime': { $gte: startTime },
-                    'timeConsumed': { $ne: null } // Skip documents with null timeConsumed
-                }
-            },
-            {
-                $addFields: {
-                    dayIndex: {
-                        $trunc: {
-                            $divide: [
-                                { $subtract: ['$life.createdTime', startTime] },
-                                86400000  // Milliseconds in a day
-                            ]
-                        }
-                    }
-                }
-            },
-            {
-                $group: {
-                    _id: { requester: '$requester', dayIndex: '$dayIndex' },
-                    countPerDay: { $sum: 1 },
-                    avgTimeConsumed: { $avg: '$timeConsumed' },
-                    stdDevTimeConsumed: { $stdDevSamp: '$timeConsumed' }
-                }
-            },
-            {
-                $group: {
-                    _id: '$_id.requester',
-                    totalRequesterCount: { $sum: '$countPerDay' },
-                    data: {
-                        $push: {
-                            dayIndex: '$_id.dayIndex',
-                            count: '$countPerDay'
-                        }
-                    },
-                    avgTimeConsumed: { $avg: '$avgTimeConsumed' },
-                    stdDevTimeConsumed: { $avg: '$stdDevTimeConsumed' }
-                }
-            },
-            {
-                $project: {
-                    _id: 0,
-                    requester: '$_id',
-                    count: '$totalRequesterCount',
-                    dailyCounts: {
-                        $map: {
-                            input: { $range: [0, 30] },  // From 0 to 29 (inclusive)
-                            as: 'dayIndex',
-                            in: {
-                                $let: {
-                                    vars: {
-                                        matchingDayData: {
-                                            $arrayElemAt: [
-                                                {
-                                                    $filter: {
-                                                        input: '$data',
-                                                        as: 'd',
-                                                        cond: { $eq: ['$$d.dayIndex', '$$dayIndex'] }
-                                                    }
-                                                },
-                                                0
-                                            ]
-                                        }
-                                    },
-                                    in: {
-                                        dayIndex: { $subtract: ['$$dayIndex', 29] }, // Shift to correct day range
-                                        count: { $ifNull: ['$$matchingDayData.count', 0] }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    avgTimeConsumed: 1,
-                    stdDevTimeConsumed: 1
-                }
-            },
-            {
-                $sort: { count: -1 }
+        const eventStatistics: Document[] = [];
+        const requesterStatistics: Document[] = [];
+        for await (const { _id, days, ...stats } of rows) {
+            const dailyCounts = Array.from({ length: dayCount }, (_, i) => ({ dayIndex: i - (dayCount - 1), count: 0 }));
+            for (const { dayIndex, count } of days) {
+                if (dayIndex < dailyCounts.length) dailyCounts[dayIndex].count = count;
             }
-        ]).toArray();
-
+            const series = 'event' in _id ? eventStatistics : requesterStatistics;
+            series.push({ ..._id, ...stats, dailyCounts });
+        }
         return { eventStatistics, requesterStatistics };
     }
 }
