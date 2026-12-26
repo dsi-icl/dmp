@@ -1171,9 +1171,10 @@ export class DataCore {
         }
 
         const byField = new Map<string, IData[]>();
-        for (let i = 0; i < batches.length; i += MAX_FIELD_QUERIES) {
-            const batch = batches.slice(i, i + MAX_FIELD_QUERIES);
-            await Promise.all(batch.map(async ({ ids, groupBy }) => {
+        let nextBatch = 0;
+        const worker = async () => {
+            while (nextBatch < batches.length) {
+                const { ids, groupBy } = batches[nextBatch++];
                 const rows = await runFieldQuery(async () => collection.aggregate<IData>([
                     { $match: { ...match, fieldId: ids.length === 1 ? ids[0] : { $in: ids } } },
                     { $sort: { 'life.createdTime': -1 } },
@@ -1192,7 +1193,13 @@ export class DataCore {
                     list.push(row);
                     byField.set(row.fieldId, list);
                 }
-            }));
+            }
+        };
+        try {
+            await Promise.all(Array.from({ length: Math.min(MAX_FIELD_QUERIES, batches.length) }, worker));
+        } finally {
+            // On failure, let in-flight reads finish without picking up more batches.
+            nextBatch = batches.length;
         }
         return ids.flatMap(id => byField.get(id) ?? []);
     }

@@ -233,13 +233,57 @@ test('latest reads keep the latest record and omit version information', async (
     expect(reads).toEqual(['cold']);
 });
 
-test('shares the eight-query limit across simultaneous normal and cold reads', async () => {
+async function groupedReads() {
     const ids = Array.from({ length: 20 }, (_, i) => 'visible' + i);
     const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
     const fields = await core.getStudyFields(requester, 'study', 'v1', ids);
     const dictionary = jest.spyOn(core, 'getStudyFields').mockResolvedValue(fields.map(field => ({
         ...field, properties: [{ name: field.fieldId, required: true }]
     })));
+    const read = async (cold = false) => core.getDataByRoles(requester, roles, 'study', ['v1'], ids, cold);
+    return { ids, read, dictionary };
+}
+
+test('starts later fields while a slow field is still running and restores request order', async () => {
+    const { ids, read, dictionary } = await groupedReads();
+    let started = 0;
+    let beforeFirstFinished = 0;
+    const fetch = jest.spyOn(AggregationCursor.prototype, 'toArray').mockImplementation(async () => {
+        const index = started++;
+        if (index === 0) {
+            await new Promise(resolve => setImmediate(resolve));
+            beforeFirstFinished = started;
+        }
+        return [{ fieldId: ids[index] }];
+    });
+    try {
+        const rows = await read();
+        expect(beforeFirstFinished).toBe(ids.length);
+        expect(rows.map(row => row.fieldId)).toEqual(ids);
+    } finally {
+        fetch.mockRestore();
+        dictionary.mockRestore();
+    }
+});
+
+test('stops scheduling pending field batches after a failed read', async () => {
+    const { read, dictionary } = await groupedReads();
+    const fetch = jest.spyOn(AggregationCursor.prototype, 'toArray').mockImplementation(async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        return [];
+    }).mockRejectedValueOnce(new Error('read failed'));
+    try {
+        await expect(read()).rejects.toThrow('read failed');
+        await new Promise(resolve => setImmediate(resolve));
+        expect(fetch).toHaveBeenCalledTimes(8);
+    } finally {
+        fetch.mockRestore();
+        dictionary.mockRestore();
+    }
+});
+
+test('shares the eight-query limit across simultaneous normal and cold reads', async () => {
+    const { ids, read, dictionary } = await groupedReads();
     let active = 0;
     let peak = 0;
     const fetch = jest.spyOn(AggregationCursor.prototype, 'toArray').mockImplementation(async () => {
@@ -249,10 +293,7 @@ test('shares the eight-query limit across simultaneous normal and cold reads', a
         return [];
     });
     try {
-        await Promise.all([
-            core.getDataByRoles(requester, roles, 'study', ['v1'], ids),
-            core.getDataByRoles(requester, roles, 'study', ['v1'], ids, true)
-        ]);
+        await Promise.all([read(), read(true)]);
         expect(fetch).toHaveBeenCalledTimes(2 * ids.length);
         expect(peak).toBe(8);
     } finally {
