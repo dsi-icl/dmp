@@ -162,6 +162,9 @@ if (global.hasMinio) {
             expect(Object.keys(response.body.result.data)).toHaveLength(2);
             expect(response.body.result.data[userProfile.id]).toHaveLength(1);
             expect(response.body.result.data[adminProfile.id]).toHaveLength(2);
+            const sharers = await user.get('/trpc/user.getUsers?input=' + encodeQueryParams({}));
+            expect(sharers.status).toBe(200);
+            expect(sharers.body.result.data.map(profile => profile.id)).toEqual([adminProfile.id]);
         });
         test('Get drives of a user (Invalid root id)', async () => {
             const paramteres = {

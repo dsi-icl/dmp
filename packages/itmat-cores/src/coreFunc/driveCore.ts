@@ -296,10 +296,11 @@ export class DriveCore {
      *
      * @param requester - The requester.
      * @param rootId - The id of the root drive if specified.
+     * @param scope - WebDAV browses owned and shared nodes separately.
      *
      * @return Record<string, IDrive[] - An object where key is the user Id and value is the list of drive nodes.
      */
-    public async getDrives(requester: IUserWithoutToken | undefined, rootId?: string) {
+    public async getDrives(requester: IUserWithoutToken | undefined, rootId?: string, scope: 'own' | 'shared' | 'all' = 'all') {
         if (!requester) {
             throw new CoreError(
                 enumCoreErrors.NOT_LOGGED_IN,
@@ -324,49 +325,38 @@ export class DriveCore {
             );
         }
 
-        const availableDrives = await this.db.collections.drives_collection.aggregate<{ managerId: string, drives: IDrive[] }>([
-            {
-                $match: {
-                    'life.deletedTime': null,
-                    'id': rootId ? new RegExp(`^${rootId}$`) : new RegExp('^.*$'),
-                    '$or': [
-                        { managerId: requester.id },
-                        { 'sharedUsers.iid': requester.id }
-                    ]
-                }
-            },
-            {
-                $group: {
-                    _id: '$managerId',
-                    drives: { $push: '$$ROOT' }
-                }
-            },
-            {
-                $project: {
-                    managerId: '$_id',
-                    drives: 1,
-                    _id: 0
-                }
-            }
-        ]).toArray();
-        // we generate the results as a dict, the key of which is the managerId
-        // each value is a list of drives of the associated manager
-        const resultObject: Record<string, IDrive[]> = {};
-        for (const drives of availableDrives) {
-            resultObject[drives['managerId']] = [];
-            for (const drive of drives['drives']) {
-                // filtered the permission objects
-                if (requester.type !== enumUserTypes.ADMIN && drive.managerId !== requester.id) {
-                    drive.sharedUsers = drive.sharedUsers.filter((el: { iid: string; }) => el.iid === requester.id);
-                }
-                resultObject[drives.managerId].push(drive);
-            }
-            if (drives.drives.filter(el => el.parent === null).length === 0) {
+        const own = { managerId: requester.id };
+        const shared = { 'sharedUsers.iid': requester.id };
+        const visibility = scope === 'own' ? own : scope === 'shared'
+            ? { ...shared, managerId: { $ne: requester.id } }
+            : { $or: [own, shared] };
+        const availableDrives = this.db.collections.drives_collection.aggregate<IDrive>([{ $match: {
+            'life.deletedTime': null,
+            'id': rootId ? new RegExp(`^${rootId}$`) : new RegExp('^.*$'),
+            ...visibility
+        } }]);
+        if (requester.type !== enumUserTypes.ADMIN && scope !== 'own') {
+            const requesterId = { $literal: requester.id };
+            availableDrives.addStage({ $set: {
+                sharedUsers: { $cond: [
+                    { $eq: ['$managerId', requesterId] },
+                    '$sharedUsers',
+                    { $filter: { input: '$sharedUsers', cond: { $eq: ['$$this.iid', requesterId] } } }
+                ] }
+            } });
+        }
+        // Group cursor results here: one owner's nodes can exceed MongoDB's single-document limit.
+        const resultObject: Record<string, IDrive[]> = Object.create(null);
+        for await (const drive of availableDrives) {
+            (resultObject[drive.managerId] ??= []).push(drive);
+        }
+        for (const [managerId, drives] of Object.entries(resultObject)) {
+            if (!drives.some(el => el.parent === null)) {
                 const rootDrive: IDrive = {
-                    id: `shared_by_${drives.managerId}`,
-                    managerId: drives.managerId,
+                    id: `shared_by_${managerId}`,
+                    managerId,
                     restricted: false,
-                    path: [`shared_by_${drives.managerId}`],
+                    path: [`shared_by_${managerId}`],
                     name: 'Shared',
                     fileId: null,
                     type: enumDriveNodeTypes.FOLDER,
@@ -380,21 +370,21 @@ export class DriveCore {
                     }],
                     life: {
                         createdTime: Date.now(),
-                        createdUser: drives.managerId,
+                        createdUser: managerId,
                         deletedTime: null,
                         deletedUser: null
                     },
                     metadata: {
                     }
                 };
-                const existingIds = new Set(drives.drives.map(el => el.id));
-                for (const drive of resultObject[drives.managerId]) {
+                const existingIds = new Set(drives.map(el => el.id));
+                for (const drive of drives) {
                     if (!drive.parent || !existingIds.has(drive.parent)) {
                         drive.parent = rootDrive.id;
                         rootDrive.children.push(drive.id);
                     }
                 }
-                resultObject[drives.managerId].push(rootDrive);
+                drives.push(rootDrive);
             }
         }
         return resultObject;

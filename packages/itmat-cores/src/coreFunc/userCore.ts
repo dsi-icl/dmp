@@ -151,7 +151,8 @@ export class UserCore {
             return includeDeleted ? await this.db.collections.users_collection.find({}).toArray() : await this.db.collections.users_collection.find({ 'life.deletedTime': null }).toArray();
         } else {
             // we return users who share files to this user
-            const userIds = Array.from(new Set((await this.db.collections.drives_collection.find({ 'sharedUsers.iid': requester?.id }).toArray()).map(el => el.managerId)));
+            const userIds = await this.db.collections.drives_collection.distinct('managerId', { 'sharedUsers.iid': requester.id });
+            if (!userIds.length) return [];
             return await this.db.collections.users_collection.find({ id: { $in: userIds } }).toArray();
         }
     }
