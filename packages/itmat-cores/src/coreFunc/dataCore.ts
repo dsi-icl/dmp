@@ -52,6 +52,10 @@ const FIELD_BATCH_SIZE = 20;
 const MAX_FIELD_QUERIES = 8;
 type FieldQueryMode = 'data' | 'latest' | 'fileReferences';
 type QueryField = { fieldId: string; properties?: { name: string }[] };
+type UploadField = Pick<IField, 'fieldId' | 'dataType' | 'verifier'> & {
+    categoricalOptions?: Pick<ICategoricalOption, 'code'>[];
+    properties?: Pick<IFieldProperty, 'name' | 'required' | 'verifier'>[];
+};
 let availableSlots = MAX_FIELD_QUERIES;
 const waiting: Array<() => void> = [];
 
@@ -130,7 +134,8 @@ export class DataCore {
         } else {
             availableDataVersions = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
         }
-        return this.readStudyFields(roles, studyId, availableDataVersions, selectedFields);
+        if (selectedFields?.length === 0) return [];
+        return this.studyFieldCursor(roles, studyId, availableDataVersions, selectedFields).toArray();
     }
 
     private studyFieldCursor(roles: IRole[], studyId: string, availableDataVersions: Array<string | null>, selectedFields?: string[]) {
@@ -170,11 +175,6 @@ export class DataCore {
             // Require explicit null on the latest definition, not an older live version.
             $match: { $expr: { $eq: ['$life.deletedTime', null] } }
         }], { allowDiskUse: true });
-    }
-
-    private async readStudyFields(roles: IRole[], studyId: string, versions: Array<string | null>, selectedFields?: string[]) {
-        if (selectedFields?.length === 0) return [];
-        return this.studyFieldCursor(roles, studyId, versions, selectedFields).toArray();
     }
 
     private async readQueryFields(roles: IRole[], studyId: string, versions: Array<string | null>, selectedFields?: string[], mode: 'data' | 'files' = 'data') {
@@ -586,7 +586,11 @@ export class DataCore {
             throw new CoreError(enumCoreErrors.NO_PERMISSION_ERROR, enumCoreErrors.NO_PERMISSION_ERROR);
         }
         const fieldIds = [...new Set(data.map(clip => clip.fieldId))];
-        const availableFields = await this.readStudyFields(roles, studyId, availableDataVersions, fieldIds);
+        const availableFields = fieldIds.length === 0 ? [] : await this.studyFieldCursor(roles, studyId, availableDataVersions, fieldIds)
+            .project<UploadField>({
+                '_id': 0, 'fieldId': 1, 'dataType': 1, 'verifier': 1, 'categoricalOptions.code': 1,
+                'properties.name': 1, 'properties.required': 1, 'properties.verifier': 1
+            }).toArray();
         const fields = new Map(availableFields.map(field => [field.fieldId, field]));
         const categoryCodes = new Map<string, Set<string>>();
         const canWrite = this.permissionCore.createEntryPermissionChecker(roles, enumDataAtomicPermissions.WRITE);
