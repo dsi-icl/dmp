@@ -101,7 +101,8 @@ Existing image URLs still work. An empty setting displays no branded icon.
 
 ### Database setup
 
-You will need to setup the database and its collections if your database is empty.
+Use the following setup steps **only for an empty database**. The setup script drops and recreates matching collections.
+For an existing deployment, see [MongoDB index recommendations](packages/itmat-setup/README.md#mongodb-index-recommendations) instead.
 
 Copy your configuration file you setup in last step to root directory. Only database configuration is required.
 
