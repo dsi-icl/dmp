@@ -796,7 +796,6 @@ export class DataCore {
      * @return Partial<IData>[] - The list of objects of Partial<IData>
      */
     public async getStudyData(requester: IUserWithoutToken | undefined, studyId: string, selectedFieldIds?: string[], dataVersion?: string | null | Array<string | null>, aggregation?: Record<string, Array<{ operationName: enumDataTransformationOperation, params: Record<string, unknown> }>>, useCache?: boolean, forceUpdate?: boolean, fromCold?: boolean) {
-        console.time('label 1');
         if (!requester) {
             throw new CoreError(
                 enumCoreErrors.NOT_LOGGED_IN,
@@ -844,7 +843,10 @@ export class DataCore {
             fields = await this.readStudyFields(roles, studyId, availableDataVersions);
             fieldIds = fields.map(el => el.fieldId);
         }
-        const readData = async () => this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields, fromCold });
+        const readData = async () => {
+            const availableFields = fields ?? await this.readStudyFields(roles, studyId, availableDataVersions, fieldIds);
+            return this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields: availableFields, fromCold });
+        };
 
         /** Check hash first */
         let hash: string;
@@ -942,7 +944,8 @@ export class DataCore {
 
         const dataVersions: Array<string | null> = study.dataVersions.map(el => el.id);
         dataVersions.push(null);
-        return this.readDataByRoles(requester, roles, studyId, dataVersions, selectedFieldIds, { mode: 'latest' });
+        const fields = await this.readStudyFields(roles, studyId, dataVersions, selectedFieldIds);
+        return this.readDataByRoles(requester, roles, studyId, dataVersions, selectedFieldIds, { fields, mode: 'latest' });
     }
 
     /**

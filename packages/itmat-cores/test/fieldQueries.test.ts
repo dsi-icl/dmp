@@ -121,6 +121,24 @@ test('reuses upload metadata, checks permissions per row and reloads roles on th
     }
 });
 
+test.each(['data', 'cold', 'latest'])('reads roles and study once for selected fields (%s)', async mode => {
+    const ids = ['visible1', 'hidden', 'visible0'];
+    const rows = mode === 'latest'
+        ? await core.getDataLatest(requester, 'study', ids)
+        : await core.getStudyData(requester, 'study', ids, 'v1', undefined, false, false, mode === 'cold');
+    expect(rows).toMatchObject([{ fieldId: 'visible1', value: 1 }, { fieldId: 'visible0', value: mode === 'latest' ? 2 : 1 }]);
+    expect(metadataReads.sort()).toEqual(['roles', 'studies']);
+    expect(fieldQueries).toHaveLength(1);
+    expect(reads).toEqual([mode === 'data' ? 'data' : 'cold']);
+});
+
+test('a direct role-based read still checks the requester against the study', async () => {
+    const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
+    const other = { ...requester, id: 'other' };
+    await expect(core.getDataByRoles(other, roles, 'study', ['v1'], ['visible0'])).rejects.toThrow(enumCoreErrors.NO_PERMISSION_ERROR);
+    expect(reads).toEqual([]);
+});
+
 test('reads the dictionary only once when all fields are requested', async () => {
     await core.getStudyData(requester, 'study');
     expect(fieldQueries).toHaveLength(1);
