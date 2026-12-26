@@ -50,6 +50,7 @@ type EditFieldInput = CreateFieldInput;
 
 const FIELD_BATCH_SIZE = 20;
 const MAX_FIELD_QUERIES = 8;
+type FieldQueryMode = 'data' | 'latest' | 'fileReferences';
 let availableSlots = MAX_FIELD_QUERIES;
 const waiting: Array<() => void> = [];
 
@@ -922,7 +923,7 @@ export class DataCore {
 
         const dataVersions: Array<string | null> = study.dataVersions.map(el => el.id);
         dataVersions.push(null);
-        return this.readDataByRoles(requester, roles, studyId, dataVersions, selectedFieldIds, { latest: true });
+        return this.readDataByRoles(requester, roles, studyId, dataVersions, selectedFieldIds, { mode: 'latest' });
     }
 
     /**
@@ -983,7 +984,7 @@ export class DataCore {
             if (fieldIds.length === 0) {
                 return [];
             }
-            const fileDataRecords = await this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields });
+            const fileDataRecords = await this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields, mode: 'fileReferences' });
             const batchSize = 10000; // Define a suitable batch size
             const promises: Promise<Partial<IFile>[]>[] = [];
 
@@ -1072,9 +1073,9 @@ export class DataCore {
 
     private async readDataByRoles(
         requester: IUserWithoutToken, roles: IRole[], studyId: string, dataVersions: Array<string | null>,
-        fieldIds: string[] | undefined, { fields, fromCold, latest }: { fields?: IField[]; fromCold?: boolean; latest?: boolean }
+        fieldIds: string[] | undefined, { fields, fromCold, mode = 'data' }: { fields?: IField[]; fromCold?: boolean; mode?: FieldQueryMode }
     ) {
-        const dbCollection = fromCold || latest ? this.db.collections.colddata_collection : this.db.collections.data_collection;
+        const dbCollection = fromCold || mode === 'latest' ? this.db.collections.colddata_collection : this.db.collections.data_collection;
 
         const roleArr: Filter<IData>[] = [];
         for (const role of roles) {
@@ -1106,12 +1107,16 @@ export class DataCore {
             studyId,
             $or: [{ $or: roleArr }, { 'life.createdUser': requester.id }]
         };
-        if (!latest) match.dataVersion = { $in: dataVersions };
+        if (mode !== 'latest') match.dataVersion = { $in: dataVersions };
         const availableFields = fields ?? await this.getStudyFields(requester, studyId, dataVersions, fieldIds);
-        return this.queryFieldBatches(dbCollection, match, availableFields, fieldIds, latest);
+        return this.queryFieldBatches(dbCollection, match, availableFields, fieldIds, mode);
     }
 
-    private async queryFieldBatches(collection: Collection<IData>, match: Filter<IData>, fields: IField[], selectedIds?: string[], latest = false) {
+    private async queryFieldBatches(collection: Collection<IData>, match: Filter<IData>, fields: IField[], selectedIds: string[] | undefined, mode: FieldQueryMode) {
+        const latest = mode === 'latest';
+        const document = mode === 'fileReferences'
+            ? { fieldId: '$fieldId', value: '$value', life: { deletedTime: '$life.deletedTime' } }
+            : '$$ROOT';
         const available = Object.fromEntries(fields.map(field => [field.fieldId, field]));
         const ids = selectedIds ?? Object.keys(available);
         const scalarIds: string[] = [];
@@ -1140,7 +1145,7 @@ export class DataCore {
                     { $sort: { 'life.createdTime': -1 } },
                     { $group: {
                         _id: groupBy,
-                        latestDocument: { $first: '$$ROOT' }
+                        latestDocument: { $first: document }
                     } },
                     { $replaceRoot: { newRoot: '$latestDocument' } },
                     // A deleted latest row must not expose an older version.
