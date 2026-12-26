@@ -17,6 +17,7 @@ const requester = { id: 'reader' } as IUserWithoutToken;
 const reads: string[] = [];
 const metadataReads: string[] = [];
 const fieldQueries: unknown[] = [];
+const fieldResults: unknown[] = [];
 
 beforeAll(async () => {
     server = await MongoMemoryServer.create();
@@ -67,6 +68,11 @@ beforeAll(async () => {
         if (['data', 'cold'].includes(command['aggregate'])) reads.push(command['aggregate']);
         if (command['aggregate'] === 'fields') fieldQueries.push(command['pipeline'][0].$match);
     });
+    client.on('commandSucceeded', ({ commandName, reply }) => {
+        if (commandName !== 'aggregate') return;
+        const { cursor } = reply as { cursor: { ns: string; firstBatch: unknown[] } };
+        if (cursor.ns === database.databaseName + '.fields') fieldResults.push(...cursor.firstBatch);
+    });
 });
 
 afterAll(async () => {
@@ -78,11 +84,13 @@ beforeEach(() => {
     reads.length = 0;
     metadataReads.length = 0;
     fieldQueries.length = 0;
+    fieldResults.length = 0;
 });
 
 test('limits dictionary reads to the requested IDs without granting access to hidden fields', async () => {
     const ids = ['visible1', 'hidden', 'visible0'];
     const fields = await core.getStudyFields(requester, 'study', 'v1', ids);
+    expect(fields[0]).toMatchObject({ studyId: 'study', dataVersion: 'v1', dataType: enumDataTypes.INTEGER, life: { deletedTime: null } });
     expect(fields.map(field => field.fieldId).sort()).toEqual(['visible0', 'visible1']);
     const rows = await core.getDataLatest(requester, 'study', ids);
     expect(rows.map(row => row.fieldId)).toEqual(['visible1', 'visible0']);
@@ -173,6 +181,10 @@ test.each(['data', 'cold', 'latest'])('reads roles and study once for selected f
     expect(rows).toMatchObject([{ fieldId: 'visible1', value: 1 }, { fieldId: 'visible0', value: mode === 'latest' ? 2 : 1 }]);
     expect(metadataReads.sort()).toEqual(['roles', 'studies']);
     expect(fieldQueries).toHaveLength(1);
+    expect(fieldResults).toHaveLength(2);
+    expect(fieldResults).toEqual(expect.arrayContaining([
+        { fieldId: 'visible0', properties: [] }, { fieldId: 'visible1', properties: [] }
+    ]));
     expect(reads).toEqual([mode === 'data' ? 'data' : 'cold']);
 });
 
@@ -185,6 +197,7 @@ test('a direct role-based read still checks the requester against the study', as
 
 test('reads the dictionary only once when all fields are requested', async () => {
     await core.getStudyData(requester, 'study');
+    expect(fieldResults).toContainEqual({ fieldId: 'visibleByVisit', properties: [{ name: 'visit' }] });
     expect(fieldQueries).toHaveLength(1);
 });
 

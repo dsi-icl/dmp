@@ -51,6 +51,7 @@ type EditFieldInput = CreateFieldInput;
 const FIELD_BATCH_SIZE = 20;
 const MAX_FIELD_QUERIES = 8;
 type FieldQueryMode = 'data' | 'latest' | 'fileReferences';
+type QueryField = { fieldId: string; properties?: { name: string }[] };
 let availableSlots = MAX_FIELD_QUERIES;
 const waiting: Array<() => void> = [];
 
@@ -132,8 +133,7 @@ export class DataCore {
         return this.readStudyFields(roles, studyId, availableDataVersions, selectedFields);
     }
 
-    private async readStudyFields(roles: IRole[], studyId: string, availableDataVersions: Array<string | null>, selectedFields?: string[]) {
-        if (selectedFields?.length === 0) return [];
+    private studyFieldCursor(roles: IRole[], studyId: string, availableDataVersions: Array<string | null>, selectedFields?: string[]) {
         const regularExpressions: string[] = [];
         for (const role of roles) {
             for (const permission of role.dataPermissions) {
@@ -144,7 +144,7 @@ export class DataCore {
                 }
             }
         }
-        const fields = await this.db.collections.field_dictionary_collection.aggregate<IField>([{
+        return this.db.collections.field_dictionary_collection.aggregate<IField>([{
             $match: {
                 $and: [
                     { studyId: studyId, dataVersion: { $in: availableDataVersions } },
@@ -166,8 +166,22 @@ export class DataCore {
             $replaceRoot: {
                 newRoot: '$doc'
             }
-        }], { allowDiskUse: true }).toArray();
-        return fields.filter(el => el.life.deletedTime === null);
+        }, {
+            // Require explicit null on the latest definition, not an older live version.
+            $match: { $expr: { $eq: ['$life.deletedTime', null] } }
+        }], { allowDiskUse: true });
+    }
+
+    private async readStudyFields(roles: IRole[], studyId: string, versions: Array<string | null>, selectedFields?: string[]) {
+        if (selectedFields?.length === 0) return [];
+        return this.studyFieldCursor(roles, studyId, versions, selectedFields).toArray();
+    }
+
+    private async readQueryFields(roles: IRole[], studyId: string, versions: Array<string | null>, selectedFields?: string[], mode: 'data' | 'files' = 'data') {
+        if (selectedFields?.length === 0) return [];
+        const fields = this.studyFieldCursor(roles, studyId, versions, selectedFields);
+        if (mode === 'files') fields.match({ dataType: enumDataTypes.FILE });
+        return fields.project<QueryField>({ '_id': 0, 'fieldId': 1, 'properties.name': 1 }).toArray();
     }
     /**
      * Create a field of a study. To adjust to data versioning, create an existing field wil not throw an error.
@@ -836,13 +850,13 @@ export class DataCore {
             availableDataVersions = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
             availableDataVersions.push(null);
         }
-        let fields: IField[] | undefined;
+        let fields: QueryField[] | undefined;
         if (!fieldIds) {
-            fields = await this.readStudyFields(roles, studyId, availableDataVersions);
+            fields = await this.readQueryFields(roles, studyId, availableDataVersions);
             fieldIds = fields.map(el => el.fieldId);
         }
         const readData = async () => {
-            const availableFields = fields ?? await this.readStudyFields(roles, studyId, availableDataVersions, fieldIds);
+            const availableFields = fields ?? await this.readQueryFields(roles, studyId, availableDataVersions, fieldIds);
             return this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields: availableFields, fromCold });
         };
 
@@ -942,7 +956,7 @@ export class DataCore {
 
         const dataVersions: Array<string | null> = study.dataVersions.map(el => el.id);
         dataVersions.push(null);
-        const fields = await this.readStudyFields(roles, studyId, dataVersions, selectedFieldIds);
+        const fields = await this.readQueryFields(roles, studyId, dataVersions, selectedFieldIds);
         return this.readDataByRoles(requester, roles, studyId, dataVersions, selectedFieldIds, { fields, mode: 'latest' });
     }
 
@@ -998,8 +1012,8 @@ export class DataCore {
                 availableDataVersions = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
                 availableDataVersions.push(null);
             }
-            const fields = await this.readStudyFields(roles, studyId, availableDataVersions, selectedFieldIds);
-            const fileFieldIds = new Set(fields.filter(field => field.dataType === enumDataTypes.FILE).map(field => field.fieldId));
+            const fields = await this.readQueryFields(roles, studyId, availableDataVersions, selectedFieldIds, 'files');
+            const fileFieldIds = new Set(fields.map(field => field.fieldId));
             const fieldIds = selectedFieldIds ? selectedFieldIds.filter(id => fileFieldIds.has(id)) : [...fileFieldIds];
             if (fieldIds.length === 0) {
                 return [];
@@ -1093,7 +1107,7 @@ export class DataCore {
 
     private async readDataByRoles(
         requester: IUserWithoutToken, roles: IRole[], studyId: string, dataVersions: Array<string | null>,
-        fieldIds: string[] | undefined, { fields, fromCold, mode = 'data' }: { fields?: IField[]; fromCold?: boolean; mode?: FieldQueryMode }
+        fieldIds: string[] | undefined, { fields, fromCold, mode = 'data' }: { fields?: QueryField[]; fromCold?: boolean; mode?: FieldQueryMode }
     ) {
         const dbCollection = fromCold || mode === 'latest' ? this.db.collections.colddata_collection : this.db.collections.data_collection;
 
@@ -1132,7 +1146,7 @@ export class DataCore {
         return this.queryFieldBatches(dbCollection, match, availableFields, fieldIds, mode);
     }
 
-    private async queryFieldBatches(collection: Collection<IData>, match: Filter<IData>, fields: IField[], selectedIds: string[] | undefined, mode: FieldQueryMode) {
+    private async queryFieldBatches(collection: Collection<IData>, match: Filter<IData>, fields: QueryField[], selectedIds: string[] | undefined, mode: FieldQueryMode) {
         const latest = mode === 'latest';
         const document = mode === 'fileReferences'
             ? { fieldId: '$fieldId', value: '$value', life: { deletedTime: '$life.deletedTime' } }
