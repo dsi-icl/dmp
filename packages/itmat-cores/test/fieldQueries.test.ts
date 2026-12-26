@@ -92,6 +92,50 @@ test('limits dictionary reads to the requested IDs without granting access to hi
     }
 });
 
+test('keeps upload options and role restrictions separate across fields, rows and requests', async () => {
+    const writer = { ...requester, id: 'category-writer' };
+    const db = client.db();
+    const studyId = 'study';
+    const life = { deletedTime: null };
+    const field = { studyId, life, dataVersion: 'v1', dataType: enumDataTypes.CATEGORICAL };
+    const role = { studyId, life, users: [writer.id] };
+    const siteA = { permission: 6, fields: ['^choice'], dataProperties: { site: ['^A$'] } };
+    const siteB = { permission: 6, fields: ['^choice2$'], dataProperties: { site: ['^B$'] } };
+    const clip = { fieldId: 'choice1', value: '01', properties: { site: 'A' } };
+    const second = { fieldId: 'choice2', value: '1', properties: { site: 'B' } };
+    try {
+        await db.collection('fields').insertMany([
+            { ...field, fieldId: 'choice1', categoricalOptions: [{ code: '01' }] },
+            { ...field, fieldId: 'choice2', categoricalOptions: [{ code: '1' }] }
+        ]);
+        await db.collection('roles').insertMany([
+            { ...role, dataPermissions: [siteA, { ...siteA, fields: ['^choice1$'] }] },
+            { ...role, dataPermissions: [siteB] }
+        ]);
+        const results = await core.uploadData(writer, studyId, [
+            clip, { ...clip, properties: second.properties }, { ...clip, value: '1' },
+            second, { ...second, properties: clip.properties }, { ...second, value: '99999' }
+        ]);
+        expect(results).toMatchObject([
+            { id: '0', successful: true },
+            { id: '1', successful: false, code: enumCoreErrors.NO_PERMISSION_ERROR },
+            { id: '2', successful: false, code: enumCoreErrors.CLIENT_MALFORMED_INPUT },
+            { id: '3', successful: true },
+            { id: '4', successful: false, code: enumCoreErrors.NO_PERMISSION_ERROR },
+            { id: '5', successful: true }
+        ]);
+        await db.collection('fields').updateOne({ studyId, fieldId: clip.fieldId }, { $set: { categoricalOptions: [{ code: '2' }] } });
+        expect(await core.uploadData(writer, studyId, [clip, { ...clip, value: '2' }])).toMatchObject([
+            { successful: false, code: enumCoreErrors.CLIENT_MALFORMED_INPUT }, { successful: true }
+        ]);
+        expect((await db.collection('data').distinct('value', { 'life.createdUser': writer.id })).sort()).toEqual(['01', '1', '2', '99999']);
+    } finally {
+        await db.collection('roles').deleteMany({ users: writer.id });
+        await db.collection('fields').deleteMany({ studyId, fieldId: { $in: [clip.fieldId, second.fieldId] } });
+        await db.collection('data').deleteMany({ 'life.createdUser': writer.id });
+    }
+});
+
 test('reuses upload metadata, checks permissions per row and reloads roles on the next request', async () => {
     const writer = { ...requester, id: 'writer' };
     const db = client.db();

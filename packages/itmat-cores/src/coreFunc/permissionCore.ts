@@ -99,33 +99,41 @@ export class PermissionCore {
     }
 
     public rolesAllowEntry(roles: IRole[], entry: Partial<IField> | Partial<IData>, permission: enumDataAtomicPermissions) {
-        const tags: boolean[] = [];
-        for (const role of roles) {
-            let tag = true;
-            const dataPermissions = role.dataPermissions;
-            for (const dataPermission of dataPermissions) {
-                if (dataPermission.fields.every(field => !(new RegExp(field).test(String(entry.fieldId))))) {
-                    tag = false;
-                }
-                if ('value' in entry && dataPermission.dataProperties) {
-                    if (entry.properties) {
-                        for (const property in dataPermission.dataProperties) {
-                            if (dataPermission.dataProperties[property].every(prop => !(new RegExp(prop).test(String(entry.properties?.[property]))))) {
-                                tag = false;
-                            }
-                        }
-                    }
-                }
-                if (!permissionString[permission].includes(dataPermission.permission)) {
-                    tag = false;
-                }
+        return this.createEntryPermissionChecker(roles, permission)(entry);
+    }
+
+    public createEntryPermissionChecker(roles: IRole[], permission: enumDataAtomicPermissions) {
+        const rolesByField = new Map<string, IRole[]>();
+        const regexes = new Map<string, RegExp>();
+        const matches = (patterns: string[], value: string) => patterns.some(pattern => {
+            let regex = regexes.get(pattern);
+            if (!regex) {
+                regex = new RegExp(pattern);
+                regexes.set(pattern, regex);
             }
-            tags.push(tag);
-        }
-        if (tags.every(tag => tag === false)) {
-            return false;
-        }
-        return true;
+            return regex.test(value);
+        });
+
+        return (entry: Partial<IField> | Partial<IData>) => {
+            const fieldId = String(entry.fieldId);
+            let candidates = rolesByField.get(fieldId);
+            if (!candidates) {
+                candidates = roles.filter(role => role.dataPermissions.every(rule =>
+                    permissionString[permission].includes(rule.permission) && matches(rule.fields, fieldId)
+                ));
+                rolesByField.set(fieldId, candidates);
+            }
+
+            // Only the field match is reusable. Properties can differ on every row.
+            const properties = 'value' in entry && entry.properties;
+            if (!properties) return candidates.length > 0;
+            return candidates.some(role => role.dataPermissions.every(rule => {
+                for (const key in rule.dataProperties) {
+                    if (!matches(rule.dataProperties[key], String(properties[key]))) return false;
+                }
+                return true;
+            }));
+        };
     }
 
     /**
