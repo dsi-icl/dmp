@@ -1,0 +1,110 @@
+/** @jest-environment node */
+import { v2 as webdav } from 'webdav-server';
+import type { IUserWithoutToken } from '@itmat-broker/itmat-types';
+import { DMPFileSystem } from '../src/webdav/dmpWebDAV';
+
+const user = { id: 'me' } as IUserWithoutToken;
+const context = { user, headers: {} } as webdav.RequestContext & webdav.ReadDirInfo['context'];
+const path = (name: string) => new webdav.Path(name);
+const info = { context };
+const node = (id: string, name: string, ...parents: string[]) => ({ id, name, path: [...parents, id], type: name.endsWith('.csv') ? 'FILE' : 'FOLDER' });
+
+function setup() {
+    const mine = [
+        node('root', 'My Drive'), node('src', 'From', 'root'), node('dest', 'To', 'root'),
+        node('other', 'same.csv', 'root', 'dest'), node('source', 'same.csv', 'root', 'src'),
+        node('out', 'Out', 'root', 'dest')
+    ];
+    const shared = [
+        node('src', 'Public', 'hidden'), node('file', 'results.csv', 'hidden', 'src')
+    ];
+    const drive = {
+        getDrives: jest.fn().mockResolvedValue({ me: mine, alice: shared }),
+        copyDrive: jest.fn(), editDrive: jest.fn(), deleteDrive: jest.fn(), createDriveFolder: jest.fn()
+    };
+    const find = jest.fn().mockReturnValue({
+        toArray: async () => [{ id: 'alice', firstname: 'Alice', lastname: 'Smith' }]
+    });
+    const db = { collections: { users_collection: { find } } };
+    const fs = new DMPFileSystem(...[db, {}, drive, {}, {}] as unknown as ConstructorParameters<typeof DMPFileSystem>);
+    return { fs, drive, find, shared, mine };
+}
+
+test('resolves names once per drive, preserves child order and matches complete path segments', async () => {
+    const { fs, mine } = setup();
+    let reads = 0;
+    for (let i = 0; i < 100; i++) {
+        const id = 'item-' + i;
+        const child = node(id, 'data-' + i, 'root', 'src');
+        Object.defineProperty(child, 'id', { get: () => { reads++; return id; } });
+        mine.push(child);
+    }
+    const cb = jest.fn();
+    await fs._readDir(path('/My Drive'), info, cb);
+    expect(cb).toHaveBeenCalledWith(undefined, ['From', 'To']);
+    expect(reads).toBeLessThan(2 * mine.length);
+    const exists = jest.fn();
+    await fs._fastExistCheck(context, path('/My Drive/From/same.csv'), exists);
+    await fs._fastExistCheck(context, path('/My Drive/Fro'), exists);
+    expect(exists.mock.calls).toEqual([[true], [false]]);
+});
+
+test('lists only visible shared paths, without mutating path IDs or fetching unrelated users', async () => {
+    const { fs, find, shared } = setup();
+    const cb = jest.fn();
+    await fs._readDir(path('/Shared'), info, cb);
+    await fs._readDir(path('/Shared/Alice Smith'), info, cb);
+    await fs._readDir(path('/Shared/Alice Smith/Public'), info, cb);
+    expect(cb.mock.calls).toEqual([[undefined, ['Alice Smith']], [undefined, ['Public']], [undefined, ['results.csv']]]);
+    const exists = jest.fn();
+    await fs._fastExistCheck(context, path('/Shared/Alice Smith/Public/results.csv'), exists);
+    await fs._fastExistCheck(context, path('/Shared/Alice Smith/From'), exists);
+    expect(exists.mock.calls).toEqual([[true], [false]]);
+    expect(shared[1].path).toEqual(['hidden', 'src', 'file']);
+    expect(find).toHaveBeenCalledWith(
+        { 'id': { $in: ['alice'] }, 'life.deletedTime': null },
+        { projection: { _id: 0, id: 1, firstname: 1, lastname: 1 } }
+    );
+});
+
+test.each(['_copy', '_move'] as const)('%s resolves both paths from a single drive read', async method => {
+    const { fs, drive } = setup();
+    const cb = jest.fn();
+    await fs[method](path('/My Drive/From/same.csv'), path('/My Drive/To/Out/same.csv'), info, cb);
+    expect(cb).toHaveBeenCalledWith(undefined, true);
+    expect(drive.getDrives).toHaveBeenCalledTimes(1);
+    if (method === '_copy') expect(drive.copyDrive).toHaveBeenCalledWith(user, 'source', 'out');
+    else expect(drive.editDrive).toHaveBeenCalledWith(user, 'source', undefined, undefined, undefined, 'out');
+});
+
+test('does not query users when nothing is shared', async () => {
+    const { fs, drive, find } = setup();
+    drive.getDrives.mockResolvedValue({ me: [] });
+    const cb = jest.fn();
+    await fs._readDir(path('/Shared'), info, cb);
+    expect(cb).toHaveBeenCalledWith(undefined, []);
+    expect(find).not.toHaveBeenCalled();
+});
+
+test('rejects renamed, existing and nested destinations before invoking the drive operation', async () => {
+    const { fs, drive } = setup();
+    const cb = jest.fn();
+    const source = path('/My Drive/From/same.csv');
+    await fs._copy(source, path('/My Drive/To/Out/renamed.csv'), info, cb);
+    await fs._copy(source, path('/My Drive/To/same.csv'), info, cb);
+    await fs._move(path('/My Drive/To'), path('/My Drive/To/Out/To'), info, cb);
+    expect(cb.mock.calls).toEqual([[expect.any(Error)], [expect.any(Error)], [expect.any(Error)]]);
+    expect(drive.copyDrive).not.toHaveBeenCalled();
+    expect(drive.editDrive).not.toHaveBeenCalled();
+});
+
+test('missing or partial paths fail once and never modify the drive', async () => {
+    const { fs, drive } = setup();
+    const cb = jest.fn();
+    await fs._delete(path('/My Drive/From/same'), info, cb);
+    await fs._openWriteStream(path('/My Drive/Unknown/new.csv'), info, cb);
+    await fs._move(path('/My Drive/From/same.csv'), path('/My Drive/Missing/same.csv'), info, cb);
+    expect(cb.mock.calls).toEqual([[expect.any(Error)], [expect.any(Error)], [expect.any(Error)]]);
+    expect(drive.deleteDrive).not.toHaveBeenCalled();
+    expect(drive.editDrive).not.toHaveBeenCalled();
+});
