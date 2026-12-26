@@ -132,6 +132,7 @@ export class DataCore {
     }
 
     private async readStudyFields(roles: IRole[], studyId: string, availableDataVersions: Array<string | null>, selectedFields?: string[]) {
+        if (selectedFields?.length === 0) return [];
         const regularExpressions: string[] = [];
         for (const role of roles) {
             for (const permission of role.dataPermissions) {
@@ -146,7 +147,8 @@ export class DataCore {
             $match: {
                 $and: [
                     { studyId: studyId, dataVersion: { $in: availableDataVersions } },
-                    { fieldId: selectedFields ? { $in: selectedFields } : { $in: regularExpressions.map(el => new RegExp(el)) } },
+                    { fieldId: { $in: regularExpressions.map(el => new RegExp(el)) } },
+                    ...(selectedFields ? [{ fieldId: { $in: selectedFields } }] : []),
                     { fieldId: { $in: [new RegExp('^.*$')] } }
                 ]
             }
@@ -817,9 +819,12 @@ export class DataCore {
             availableDataVersions = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
             availableDataVersions.push(null);
         }
+        let fields: IField[] | undefined;
         if (!fieldIds) {
-            fieldIds = (await this.getStudyFields(requester, studyId, availableDataVersions)).map(el => el.fieldId);
+            fields = await this.readStudyFields(roles, studyId, availableDataVersions);
+            fieldIds = fields.map(el => el.fieldId);
         }
+        const readData = async () => this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields, fromCold });
 
         /** Check hash first */
         let hash: string;
@@ -837,7 +842,7 @@ export class DataCore {
                 return await getJsonFileContents(this.objStore, 'cache', hashedInfo[0].uri);
             } else {
                 // raw data by the permission
-                const data = await this.getDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, fromCold);
+                const data = await readData();
                 // data transformation if aggregation is provided
                 const transformed = aggregation ? this.dataTransformationCore.transformationAggregate(data as unknown as IDataTransformationClipArray, aggregation) : data;
                 // write to minio and cache collection
@@ -869,7 +874,7 @@ export class DataCore {
             }
         } else {
             // raw data by the permission
-            const data = await this.getDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, fromCold);
+            const data = await readData();
             // data transformation if aggregation is provided
             const transformed = aggregation ? this.dataTransformationCore.transformationAggregate(data as unknown as IDataTransformationClipArray, aggregation) : data;
             return transformed;
@@ -972,7 +977,7 @@ export class DataCore {
                 availableDataVersions = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
                 availableDataVersions.push(null);
             }
-            const fields = await this.readStudyFields(roles, studyId, availableDataVersions);
+            const fields = await this.readStudyFields(roles, studyId, availableDataVersions, selectedFieldIds);
             const fileFieldIds = new Set(fields.filter(field => field.dataType === enumDataTypes.FILE).map(field => field.fieldId));
             const fieldIds = selectedFieldIds ? selectedFieldIds.filter(id => fileFieldIds.has(id)) : [...fileFieldIds];
             if (fieldIds.length === 0) {
@@ -1102,7 +1107,7 @@ export class DataCore {
             $or: [{ $or: roleArr }, { 'life.createdUser': requester.id }]
         };
         if (!latest) match.dataVersion = { $in: dataVersions };
-        const availableFields = fields ?? await this.getStudyFields(requester, studyId, dataVersions);
+        const availableFields = fields ?? await this.getStudyFields(requester, studyId, dataVersions, fieldIds);
         return this.queryFieldBatches(dbCollection, match, availableFields, fieldIds, latest);
     }
 

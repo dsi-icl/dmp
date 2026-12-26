@@ -92,6 +92,11 @@ test('does not load files or uploaders if no selected file field is visible', as
     expect(reads.sort()).toEqual(['configs', 'fields', 'roles', 'studies']);
 });
 
+test('skips the dictionary when a file block selects no fields', async () => {
+    expect(await core.getStudyFiles(requester, 'study', [])).toEqual([]);
+    expect(reads.sort()).toEqual(['configs', 'roles', 'studies']);
+});
+
 test('skips user lookups for raw files and checks roles again for the next request', async () => {
     const files = await core.getStudyFiles(requester, 'study');
     expect(files).toMatchObject([{ id: 'visible-null', life: { createdUser: 'owner' } }]);

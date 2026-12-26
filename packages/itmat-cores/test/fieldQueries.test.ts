@@ -15,6 +15,7 @@ let client: MongoClient;
 let core: DataCore;
 const requester = { id: 'reader' } as IUserWithoutToken;
 const reads: string[] = [];
+const fieldQueries: unknown[] = [];
 
 beforeAll(async () => {
     server = await MongoMemoryServer.create();
@@ -62,6 +63,7 @@ beforeAll(async () => {
     await database.collection('cold').insertMany(data);
     client.on('commandStarted', ({ command }) => {
         if (['data', 'cold'].includes(command['aggregate'])) reads.push(command['aggregate']);
+        if (command['aggregate'] === 'fields') fieldQueries.push(command['pipeline'][0].$match);
     });
 });
 
@@ -72,6 +74,30 @@ afterAll(async () => {
 
 beforeEach(() => {
     reads.length = 0;
+    fieldQueries.length = 0;
+});
+
+test('limits dictionary reads to the requested IDs without granting access to hidden fields', async () => {
+    const ids = ['visible1', 'hidden', 'visible0'];
+    const fields = await core.getStudyFields(requester, 'study', 'v1', ids);
+    expect(fields.map(field => field.fieldId).sort()).toEqual(['visible0', 'visible1']);
+    const rows = await core.getDataLatest(requester, 'study', ids);
+    expect(rows.map(row => row.fieldId)).toEqual(['visible1', 'visible0']);
+    expect(fieldQueries).toHaveLength(2);
+    for (const match of fieldQueries) {
+        expect(match).toMatchObject({ $and: expect.arrayContaining([{ fieldId: { $in: ids } }]) });
+    }
+});
+
+test('reads the dictionary only once when all fields are requested', async () => {
+    await core.getStudyData(requester, 'study');
+    expect(fieldQueries).toHaveLength(1);
+});
+
+test('skips dictionary and data reads for an empty selection', async () => {
+    expect(await core.getDataLatest(requester, 'study', [])).toEqual([]);
+    expect(fieldQueries).toEqual([]);
+    expect(reads).toEqual([]);
 });
 
 test.each([false, true])('batches 100 compatible fields and restores requested order (cold: %s)', async cold => {
@@ -79,6 +105,7 @@ test.each([false, true])('batches 100 compatible fields and restores requested o
     const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
     const rows = await core.getDataByRoles(requester, roles, 'study', ['v1'], ids, cold);
     expect(rows.map(row => row.fieldId)).toEqual(ids);
+    expect(fieldQueries).toMatchObject([{ $and: expect.arrayContaining([{ fieldId: { $in: ids } }]) }]);
     expect(rows.every(row => row.value === 1 && row.dataVersion === 'v1')).toBe(true);
     expect(reads).toEqual(Array(5).fill(cold ? 'cold' : 'data'));
 });
