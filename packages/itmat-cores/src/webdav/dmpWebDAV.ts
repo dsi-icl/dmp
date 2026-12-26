@@ -2,7 +2,7 @@
 import { v2 as webdav } from 'webdav-server';
 import { Readable, Writable } from 'stream';
 import nodeFetch from 'node-fetch';
-import { IDrive, IUserWithoutToken, enumFileTypes } from '@itmat-broker/itmat-types';
+import { IDrive, IUserWithoutToken, enumDriveNodeTypes, enumFileTypes } from '@itmat-broker/itmat-types';
 import { FileCore } from '../coreFunc/fileCore';
 import { DriveCore } from '../coreFunc/driveCore';
 import { DBType } from '../database/database';
@@ -58,6 +58,23 @@ export class DMPFileSystem extends webdav.FileSystem {
         this.sharedDirName = 'Shared';
     }
 
+    private async ownDrives(user: IUserWithoutToken) {
+        const drives = await this.driveCore.getDrives(user);
+        return indexDrives(drives[user.id] ?? []);
+    }
+
+    private async sharedDrives(user: IUserWithoutToken, ownerName?: string) {
+        const drives = await this.driveCore.getDrives(user);
+        const ownerIds = Object.keys(drives).filter(id => id !== user.id);
+        if (!ownerIds.length) return [];
+        const users = await this.db.collections.users_collection.find({
+            'id': { $in: ownerIds }, 'life.deletedTime': null
+        }, { projection: { _id: 0, id: 1, firstname: 1, lastname: 1 } }).toArray();
+        const names = new Map(users.map(owner => [owner.id, `${owner.firstname} ${owner.lastname}`]));
+        return ownerIds.map(id => ({ name: names.get(id) ?? 'NA', nodes: drives[id] }))
+            .filter(owner => ownerName === undefined || owner.name === ownerName);
+    }
+
     override async _fastExistCheck(ctx: webdav.RequestContext, path: webdav.Path, callback: (exists: boolean) => void): Promise<void> {
         const pathStr = path.toString();
         const pathArr = pathToArray(pathStr);
@@ -72,47 +89,16 @@ export class DMPFileSystem extends webdav.FileSystem {
                     callback(true);
                     return;
                 }
-                const userFileDir: Record<string, IDrive[]> = await this.driveCore.getDrives(user);
-                const ownUserFiles = userFileDir[user.id];
-                if (!ownUserFiles) {
-                    callback(false);
-                    return;
-                }
-                const allPaths = ownUserFiles.map((el: { path: string[]; }) =>
-                    el.path
-                        .map((ek: string) => ownUserFiles.filter((es: { id: string; }) => es.id === ek)?.[0]?.name)
-                        .filter((name: string | undefined) => name !== undefined)
-                );
-                callback(isPathIncluded(pathArr, allPaths));
+                callback(hasPath(await this.ownDrives(user), pathArr));
                 return;
             } else if (pathArr[0] === 'Shared') {
                 if (pathArr.length == 1) {
                     callback(true);
                     return;
                 }
-                const usersFileDir: Record<string, IDrive[]> = await this.driveCore.getDrives(user);
-                // query the database directly as the API call requires authorisation
-                const users = await this.db.collections.users_collection.find({ 'life.deletedTime': null }).toArray();
-
-                let allPaths: string[][] = [];
-                for (const userId of Object.keys(usersFileDir)) {
-                    if (userId === user.id) {
-                        continue;
-                    }
-                    const owner = users.filter((el: { id: string; }) => el.id === userId)[0];
-                    const ownUserFiles = usersFileDir[userId].filter(el => el.path);
-                    const validFileIds: string[] = ownUserFiles.map(el => el.id);
-                    for (const item of ownUserFiles) {
-                        item.path = item.path.filter(el => validFileIds.includes(el));
-                    }
-                    const partialPaths: string[][] = ownUserFiles.map((el: { path: string[]; }) => el.path.map((ek: string) => ownUserFiles.filter(es => es.id === ek)[0].name));
-                    partialPaths.forEach((element: string[]) => {
-                        element.unshift(owner ? `${owner.firstname} ${owner.lastname}` : 'NA');
-                        element.unshift('Shared');
-                    });
-                    allPaths = [...allPaths, ...partialPaths];
-                }
-                callback(isPathIncluded(pathArr, allPaths));
+                const owners = await this.sharedDrives(user, pathArr[1]);
+                const relative = pathArr.slice(2);
+                callback(owners.some(owner => hasPath(indexDrives(owner.nodes), relative)));
                 return;
             } else {
                 if (pathArr.length === 1 && pathArr[0] === 'Study') {
@@ -163,9 +149,8 @@ export class DMPFileSystem extends webdav.FileSystem {
             callback(new Error('You can not edit study data'));
             return;
         } else {
-            const userFileDir: Record<string, IDrive[]> = await this.driveCore.getDrives(user);
-            const ownUserFiles: IDrive[] = userFileDir[user.id];
-            const node: IDrive = ownUserFiles.filter(el => el.path.length === pathArr.length && el.path.every((part, index) => ownUserFiles.filter(ek => ek.id === part)[0].name === pathArr[index]))[0];
+            const node = findDrive(await this.ownDrives(user), pathArr);
+            if (!node) return callback(new Error('Failed to delete file'));
             try {
                 await this.driveCore.deleteDrive(user, node.id);
                 callback(undefined);
@@ -196,9 +181,7 @@ export class DMPFileSystem extends webdav.FileSystem {
                 return;
             } else {
                 const parentPath = pathArr.slice(0, -1);
-                const userFileDir: Record<string, IDrive[]> = await this.driveCore.getDrives(user);
-                const ownUserFiles: IDrive[] = userFileDir[user.id];
-                const parentNode = ownUserFiles.filter(el => el.path.every((part, index) => ownUserFiles.filter(ek => ek.id === part)[0].name === parentPath[index]) && el.path.length === parentPath.length)[0];
+                const parentNode = findDrive(await this.ownDrives(user), parentPath);
                 if (!parentNode) {
                     callback(new Error('You need to create the parent folder first'));
                 } else {
@@ -231,9 +214,8 @@ export class DMPFileSystem extends webdav.FileSystem {
             if (pathArr[1] === 'Study') {
                 callback(new Error('You can not edit study data'));
             } else if (pathArr[0] === this.myDriveDirName) {
-                const userFileDir: Record<string, IDrive[]> = await this.driveCore.getDrives(user);
-                const ownUserFiles: IDrive[] = userFileDir[user.id];
-                const node: IDrive = ownUserFiles.filter(el => el.path.length === pathArr.length && el.path.every((part, index) => ownUserFiles.filter(ek => ek.id === part)[0].name === pathArr[index]))[0];
+                const node = findDrive(await this.ownDrives(user), pathArr);
+                if (!node) return callback(new Error('Failed to fetch file.'));
                 const fileUri = `/file/${node.fileId}`;
                 try {
                     const response = await nodeFetch(fileUri);
@@ -263,12 +245,10 @@ export class DMPFileSystem extends webdav.FileSystem {
         } else if (pathArr[1] === 'Study') {
             callback(new Error('You can not edit study data'));
         } else if (pathArr[0] === this.myDriveDirName) {
-            const userFileDir: Record<string, IDrive[]> = await this.driveCore.getDrives(user);
-            const ownUserFiles: IDrive[] = userFileDir[user.id];
-            pathArr.pop();
-            const parentNode: IDrive = ownUserFiles.filter(el => el.path.length === pathArr.length && el.path.every((part, index) => ownUserFiles.filter(ek => ek.id === part)[0].name === pathArr[index]))[0];
+            const parentNode = findDrive(await this.ownDrives(user), pathArr.slice(0, -1));
             if (!parentNode) {
-                callback(new Error('Path does not exist.'));
+                this.isCopying = false;
+                return callback(new Error('Path does not exist.'));
             }
             let isFinalCalled = false;
             const writeableStream = new Writable({
@@ -306,45 +286,25 @@ export class DMPFileSystem extends webdav.FileSystem {
 
     override async _readDir(path: webdav.Path, ctx: webdav.ReadDirInfo, callback: webdav.ReturnCallback<string[] | webdav.Path[]>): Promise<void> {
         const user = ctx.context.user as any;
-        const depth: number = ctx.context.headers.depth ?? 1;
-        const pathStr: string = path.toString();
-
-
+        const pathStr = path.toString();
         if (pathStr === '/') {
             callback(undefined, [this.myDriveDirName, this.sharedDirName, this.studyDirName]);
             return;
         } else {
             const pathArr = pathToArray(pathStr);
             if (pathArr[0] === this.myDriveDirName) {
-                const userFileDir: Record<string, IDrive[]> = await this.driveCore.getDrives(user);
-                const ownUserFiles = userFileDir[user.id];
-                callback(undefined, convertToWebDAVPaths(ownUserFiles, depth, pathStr));
+                callback(undefined, getDirectChildren(await this.ownDrives(user), pathArr));
                 return;
             } else if (pathArr[0] === this.sharedDirName) {
-                const usersFileDir: Record<string, IDrive[]> = await this.driveCore.getDrives(user);
-                const users = await this.db.collections.users_collection.find({ 'life.deletedTime': null }).toArray();
+                const owners = await this.sharedDrives(user, pathArr[1]);
                 if (pathArr.length === 1) {
-                    callback(undefined, Object.keys(usersFileDir).filter(el => el !== user.id).map(el => {
-                        const user = users.filter((es: { id: string; }) => es.id === el)[0];
-                        return user ? `${user.firstname} ${user.lastname}` : 'NA';
-                    }));
+                    callback(undefined, owners.map(owner => owner.name));
                     return;
                 }
-                let allPaths: string[] = [];
-                for (const userId of Object.keys(usersFileDir)) {
-                    if (userId === user.id) {
-                        continue;
-                    }
-                    const owner = users.filter((el: { id: string; }) => el.id === userId)[0];
-                    const ownUserFiles = usersFileDir[userId].filter(el => el.path);
-                    const validFileIds: string[] = ownUserFiles.map(el => el.id);
-                    for (const item of ownUserFiles) {
-                        item.path = item.path.filter(el => validFileIds.includes(el));
-                    }
-                    const partialPaths: string[] = convertToWebDAVPaths(ownUserFiles, depth, pathStr, [this.sharedDirName, `${owner.firstname} ${owner.lastname}`]);
-                    const completePaths: string[] = partialPaths.map((el: string) => `${this.sharedDirName}/${owner.firstname} ${owner.lastname}/${el}`);
-                    allPaths = [...allPaths, ...completePaths];
-                }
+                const relative = pathArr.slice(2);
+                const children = owners.flatMap(owner => getDirectChildren(indexDrives(owner.nodes), relative));
+                callback(undefined, [...new Set(children)]);
+                return;
             } else if (pathArr[0] === this.studyDirName) {
                 const studies = await this.studyCore.getStudies(user);
                 if (pathArr.length === 1) {
@@ -374,27 +334,24 @@ export class DMPFileSystem extends webdav.FileSystem {
         }
     }
 
+    private async transferNodes(user: IUserWithoutToken, pathFrom: webdav.Path, pathTo: webdav.Path) {
+        const nodes = await this.ownDrives(user);
+        const source = findDrive(nodes, pathToArray(pathFrom.toString()));
+        const destination = pathToArray(pathTo.toString());
+        const target = findDrive(nodes, destination.slice(0, -1));
+        // DriveCore takes a parent ID, not a new name or an overwrite flag.
+        if (!source || target?.type !== enumDriveNodeTypes.FOLDER || target.path.includes(source.id)
+            || source.name !== pathTo.fileName() || findDrive(nodes, destination)) return undefined;
+        return { source, target };
+    }
+
     override async _copy(pathFrom: webdav.Path, pathTo: webdav.Path, ctx: webdav.CopyInfo, callback: webdav.ReturnCallback<boolean>): Promise<void> {
         const user = ctx.context.user as any;
-        function findNodeIdFromPath(pathArr: string[], allPathIds: string[][]) {
-            const filtered = allPathIds.filter(el => {
-                return el.length === pathArr.length && el.every((part, index) => pathArr[index] === part[0]);
-            })[0];
-            return filtered[filtered.length - 1][1];
-        }
-        const userFileDir: Record<string, IDrive[]> = await this.driveCore.getDrives(user);
-        const ownUserFiles = userFileDir[user.id];
-        const allPathsIds: string[][] = ownUserFiles.map((el: { path: string[]; }) => el.path.map((ek: string) => {
-            return ownUserFiles.filter(es => es.id === ek)[0].id;
-        }));
-        const sourceNodeId = findNodeIdFromPath(pathToArray(pathFrom.toString()), allPathsIds);
-        const targetNodeId = findNodeIdFromPath(pathToArray(pathTo.toString()).slice(0, -1), allPathsIds);
         try {
-            await this.driveCore.copyDrive(
-                user,
-                sourceNodeId,
-                targetNodeId
-            );
+            const nodes = await this.transferNodes(user, pathFrom, pathTo);
+            if (!nodes) return callback(new Error('Failed to copy file.'));
+            const { source, target } = nodes;
+            await this.driveCore.copyDrive(user, source.id, target.id);
         } catch {
             callback(new Error('Failed to copy file.'));
             return;
@@ -404,30 +361,11 @@ export class DMPFileSystem extends webdav.FileSystem {
 
     override async _move(pathFrom: webdav.Path, pathTo: webdav.Path, ctx: webdav.MoveInfo, callback: webdav.ReturnCallback<boolean>): Promise<void> {
         const user = ctx.context.user as any;
-
-        // const caller = this.router.createCaller({ user: ctx.context.user });
-        function findNodeIdFromPath(pathArr: string[], allPathIds: string[][]) {
-            const filtered = allPathIds.filter(el => {
-                return el.length === pathArr.length && el.every((part, index) => pathArr[index] === part[0]);
-            })[0];
-            return filtered[filtered.length - 1][1];
-        }
-        const userFileDir: Record<string, IDrive[]> = await this.driveCore.getDrives(user);
-        const ownUserFiles = userFileDir[user.id];
-        const allPathsIds: string[][] = ownUserFiles.map((el: { path: string[]; }) => el.path.map((ek: string) => {
-            return ownUserFiles.filter(es => es.id === ek)[0].id;
-        }));
-        const sourceNodeId = findNodeIdFromPath(pathToArray(pathFrom.toString()), allPathsIds);
-        const targetNodeId = findNodeIdFromPath(pathToArray(pathTo.toString()).slice(0, -1), allPathsIds);
         try {
-            await this.driveCore.editDrive(
-                user,
-                sourceNodeId,
-                undefined,
-                undefined,
-                undefined,
-                targetNodeId
-            );
+            const nodes = await this.transferNodes(user, pathFrom, pathTo);
+            if (!nodes) return callback(new Error('Failed to move file.'));
+            const { source, target } = nodes;
+            await this.driveCore.editDrive(user, source.id, undefined, undefined, undefined, target.id);
         } catch {
             callback(new Error('Failed to move file.'));
             return;
@@ -534,37 +472,41 @@ function pathToArray(path: string) {
     return path.split('/').filter(Boolean);
 }
 
-function convertToWebDAVPaths(ownUserFiles: IDrive[], depth: number, pathStr: string, prefix?: string[]): string[] {
-    const allPaths = ownUserFiles.map((el: { path: string[]; }) =>
-        el.path
-            .map((ek: string) => ownUserFiles.filter((es: { id: string; }) => es.id === ek)?.[0]?.name)
-            .filter((name: string | undefined) => name !== undefined)
-    );
-    const basePath = pathToArray(pathStr);
-    if (prefix) {
-        const result = allPaths.map((el: ConcatArray<string>) => prefix.concat(el));
-        return getDirectChildren(result, basePath);
-    }
-    return getDirectChildren(allPaths, basePath);
+function indexDrives(drives: IDrive[]) {
+    return new Map(drives.map(node => [node.id, node]));
 }
 
-function getDirectChildren(allPaths: string[][], basePath: string[]): string[] {
-    const basePathLength = basePath.length;
-    const directChildren = new Set<string>();
-
-    for (const path of allPaths) {
-        // Check if the current path is a direct child of the basePath
-        if (path.length > basePathLength && basePath.every((part, index) => part === path[index])) {
-            directChildren.add(path[basePathLength]);
+function findDrive(nodes: Map<string, IDrive>, path: string[]) {
+    for (const node of nodes.values()) {
+        if (node.path.length === path.length && node.path.every((id, i) => nodes.get(id)?.name === path[i])) {
+            return node;
         }
     }
-
-    return Array.from(directChildren);
+    return undefined;
 }
 
-function isPathIncluded(givenPath: string[], paths: string[][]): boolean {
-    return paths.some(path =>
-        givenPath.every((part, index) => part === path[index])
-    );
+// A shared item can have ancestors outside the visible drive. Omit them only for browsing.
+function* visiblePaths(nodes: Map<string, IDrive>) {
+    for (const node of nodes.values()) {
+        if (!node.path) continue;
+        yield node.path.map(id => nodes.get(id)?.name).filter(name => name !== undefined);
+    }
+}
+
+function hasPath(nodes: Map<string, IDrive>, path: string[]) {
+    for (const names of visiblePaths(nodes)) {
+        if (path.every((part, i) => part === names[i])) return true;
+    }
+    return false;
+}
+
+function getDirectChildren(nodes: Map<string, IDrive>, path: string[]) {
+    const children = new Set<string>();
+    for (const names of visiblePaths(nodes)) {
+        if (names.length > path.length && path.every((part, i) => part === names[i])) {
+            children.add(names[path.length]);
+        }
+    }
+    return [...children];
 }
 
