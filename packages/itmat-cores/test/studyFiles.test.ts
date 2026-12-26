@@ -16,6 +16,7 @@ let core: DataCore;
 const requester = { id: 'reader' } as IUserWithoutToken;
 const reads: string[] = [];
 const fileReferences: unknown[] = [];
+const fileFields: unknown[] = [];
 const uploaderQueries: { filter: unknown; projection: unknown }[] = [];
 
 beforeAll(async () => {
@@ -65,12 +66,14 @@ beforeAll(async () => {
         if (commandName !== 'aggregate') return;
         const { cursor } = reply as { cursor: { ns: string; firstBatch: unknown[] } };
         if (cursor.ns === database.databaseName + '.data') fileReferences.push(...cursor.firstBatch);
+        if (cursor.ns === database.databaseName + '.fields') fileFields.push(...cursor.firstBatch);
     });
 });
 
 beforeEach(() => {
     reads.length = 0;
     fileReferences.length = 0;
+    fileFields.length = 0;
     uploaderQueries.length = 0;
 });
 
@@ -81,6 +84,7 @@ afterAll(async () => {
 
 test('reads metadata once and looks up only the visible file uploader', async () => {
     const files = await core.getStudyFiles(requester, 'study', undefined, undefined, true);
+    expect(fileFields).toEqual([{ fieldId: 'visible' }]);
     expect(fileReferences).toEqual([{ fieldId: 'visible', value: 'visible-null' }]);
     expect(files).toMatchObject([{ id: 'visible-null', life: { createdUser: 'File Owner' } }]);
     expect(reads.sort()).toEqual(['configs', 'data', 'fields', 'files', 'roles', 'studies', 'users']);
@@ -88,6 +92,23 @@ test('reads metadata once and looks up only the visible file uploader', async ()
         filter: { id: { $in: ['owner'] } },
         projection: { _id: 0, id: 1, firstname: 1, lastname: 1 }
     }]);
+});
+
+test('filters file fields after resolving the latest definition, including type changes and deletions', async () => {
+    const db = client.db();
+    const field = { studyId: 'study', dataVersion: 'history', dataType: enumDataTypes.FILE };
+    const life = { createdTime: 1, deletedTime: null };
+    const ids = ['visibleChanged', 'visibleRemoved', 'visibleMissingDeletionTime'];
+    await db.collection('fields').insertMany([
+        ...ids.map(fieldId => ({ ...field, fieldId, life })),
+        { ...field, fieldId: ids[0], dataType: enumDataTypes.INTEGER, life: { ...life, createdTime: 2 } },
+        { ...field, fieldId: ids[1], life: { createdTime: 2, deletedTime: 2 } },
+        { ...field, fieldId: ids[2], life: { createdTime: 2 } }
+    ]);
+    expect(await core.getStudyFiles(requester, 'study', ids, 'history')).toEqual([]);
+    expect(fileFields).toEqual([]);
+    expect(reads).not.toContain('data');
+    expect((await core.getStudyFields(requester, 'study', 'history', ids)).map(f => f.fieldId)).toEqual([ids[0]]);
 });
 
 test('returns only the latest live file reference per property group', async () => {
@@ -104,6 +125,7 @@ test('returns only the latest live file reference per property group', async () 
     await db.collection('files').insertMany(['old', 'current', 'removed'].map(id => ({ id, life })));
 
     const files = await core.getStudyFiles(requester, 'study', [field.fieldId], 'v2');
+    expect(fileFields).toEqual([{ fieldId: field.fieldId, properties: [{ name: 'visit' }] }]);
     expect(files.map(file => file.id)).toEqual(['current']);
     expect(fileReferences).toEqual([{ fieldId: field.fieldId, value: 'current' }]);
 });
