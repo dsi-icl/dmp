@@ -38,58 +38,34 @@ class tGrouping extends DataTransformation {
             throw new Error('Input data must be of type IDataTransformationClipArray (A[]) and not A[][]');
         }
 
-        // Type assertion: after this check, `data` is `IDataTransformationClipArray`
-        const clipsArray = data as IDataTransformationClipArray;
-
-        // We'll use a map to group the records. The key will be a string representation of the values of the keys.
-        const groupsMap: Record<string, IDataTransformationClipArray> = {};
-        const unmatched: IDataTransformationClipArray[] = []; // This will hold arrays
-        for (const item of clipsArray) {
-            // Check if all specified keys exist in the data item
-            const allKeysExist = this.keys.every(key => this.getValueFromNestedKey(item, key) !== undefined);
-
-            if (!allKeysExist) {
-                if (this.skipUnmatch) {
-                    continue; // skip this item
-                } else {
-                    unmatched.push([item]); // wrap the unmatched item in an array
-                    continue;
-                }
+        const paths = this.keys.map(key => key.split('.'));
+        const groups: Record<string, IDataTransformationClipArray> = Object.create(null);
+        const unmatched: IDataTransformationClipArray[] = [];
+        for (const item of data as IDataTransformationClipArray) {
+            const values: string[] = [];
+            for (const path of paths) {
+                const value = this.findValue(item, path);
+                if (value === undefined) break;
+                values.push(String(value));
+            }
+            if (values.length !== paths.length) {
+                if (!this.skipUnmatch) unmatched.push([item]);
+                continue;
             }
 
-            // For each record, we'll generate a key by concatenating the values of the specified keys
-            const groupKey = this.keys.map(key => String(this.getValueFromNestedKey(item, key))).join('|');
-            // If this group doesn't exist yet, we'll create it
-            if (!groupsMap[groupKey]) {
-                groupsMap[groupKey] = [];
-            }
-
-            // We'll add the current item to its group
-            groupsMap[groupKey].push(item);
+            const key = values.join('|');
+            (groups[key] ??= []).push(item);
         }
-        // Now, combine matched groups and unmatched items
-        const result = [...Object.values(groupsMap), ...unmatched];
-        // Otherwise, return the array of groups
-        return result as IDataTransformationClipArray[];
+        return Object.values(groups).concat(unmatched);
     }
 
-    getValueFromNestedKey(obj: Record<string, unknown>, key: string): unknown {
-        const keys = key.split('.');
-        return this.findValue(obj, keys);
-    }
-
-    findValue(obj: Record<string, unknown> | unknown, keys: string[]): unknown {
-        if (keys.length === 0 || obj === undefined || obj === null) {
-            return obj;
+    private findValue(value: unknown, path: string[]): unknown {
+        for (const key of path) {
+            if (value === null) return null;
+            if (typeof value !== 'object') return undefined;
+            value = (value as IDataTransformationClip)[key];
         }
-
-        const [firstKey, ...remainingKeys] = keys;
-
-        if (typeof obj === 'object' && obj !== null && firstKey in obj) {
-            return this.findValue((obj as Record<string, unknown>)[firstKey], remainingKeys);
-        } else {
-            return undefined;
-        }
+        return value;
     }
 }
 
@@ -186,14 +162,19 @@ class tLeaveOne extends DataTransformation {
         }
 
         const mergedData: IDataTransformationClipArray = [];
+        const select = this.isDescend ? Math.max : Math.min;
 
         for (const items of data as IDataTransformationClipArray[]) {
-            const scores: number[] = [];
-            for (const item of items) {
-                scores.push(this.utilsCore.IASTHelper(this.scoreFormula, item));
+            let best = this.isDescend ? -Infinity : Infinity;
+            let index = -1;
+            for (let i = 0; i < items.length; i++) {
+                const score = this.utilsCore.IASTHelper(this.scoreFormula, items[i]);
+                const next = select(best, score);
+                // Match indexOf's first strict match even when Math.min/max coerces a score.
+                if (next !== best) index = -1;
+                if (index === -1 && score === next) index = i;
+                best = next;
             }
-
-            const index = this.isDescend ? scores.indexOf(Math.max(...scores)) : scores.indexOf(Math.min(...scores));
             mergedData.push(items[index]);
         }
         return mergedData;
@@ -217,26 +198,24 @@ class tJoin extends DataTransformation {
 
         const joinedData: IDataTransformationClipArray = [];
         for (const items of data as IDataTransformationClipArray[]) {
-            let obj: IDataTransformationClip = {};
+            // Accumulate literal column names, then copy the completed row only once.
+            const obj: IDataTransformationClip = Object.create(null);
             for (const item of items) {
-                obj = {
-                    ...obj,
-                    ...item
-                };
+                Object.assign(obj, item);
             }
-            joinedData.push(obj);
+            joinedData.push({ ...obj });
         }
         return joinedData;
     }
 }
 
 class tConcat extends DataTransformation {
-    protected concatKeys: string[];
+    protected concatKeys: Set<string>;
     protected utilsCore: UtilsCore;
 
     constructor(params: { concatKeys: string[] }, utilsCore: UtilsCore) {
         super();
-        this.concatKeys = params.concatKeys;
+        this.concatKeys = new Set(params.concatKeys);
         this.utilsCore = utilsCore;
     }
 
@@ -251,7 +230,7 @@ class tConcat extends DataTransformation {
 
             array.forEach((item: IDataTransformationClip) => {
                 Object.keys(item).forEach(key => {
-                    if (this.concatKeys.includes(key)) {
+                    if (this.concatKeys.has(key)) {
                         if (!result[key]) {
                             result[key] = [];
                         }
@@ -299,25 +278,26 @@ class tDeconcat extends DataTransformation {
 
     transform(data: IDataTransformationClipArray): IDataTransformationClipArray[] {
         const results: IDataTransformationClipArray[] = [];
+        const selected = new Set(this.deconcatKeys);
 
         data.forEach((item: IDataTransformationClip) => {
             const subResults: IDataTransformationClip[] = [];
+            const sharedKeys = Object.keys(item).filter(key => !selected.has(key));
+            const arrays = this.deconcatKeys.map(key => item[key] as unknown[] || []);
 
             if (this.matchMode === 'combinations') {
-                const arraysToDeconcat: unknown[][] = this.deconcatKeys.map(key => item[key] as unknown[] || []);
-
-                const product = this.cartesianProduct(arraysToDeconcat);
+                const product = this.cartesianProduct(arrays);
 
                 product.forEach(combination => {
-                    const newObj = this.createDeconcatObject(item, combination);
+                    const newObj = this.createDeconcatObject(item, sharedKeys, combination);
                     subResults.push(newObj);
                 });
             } else if (this.matchMode === 'sequential') {
-                const maxLength = Math.max(...this.deconcatKeys.map(key => (item[key] as unknown[])?.length || 0));
+                const maxLength = arrays.reduce((max, values) => Math.max(max, values.length || 0), 0);
 
                 for (let i = 0; i < maxLength; i++) {
-                    const sequentialValues = this.deconcatKeys.map(key => (item[key] as unknown[])?.[i]);
-                    const newObj = this.createDeconcatObject(item, sequentialValues);
+                    const sequentialValues = arrays.map(values => values[i]);
+                    const newObj = this.createDeconcatObject(item, sharedKeys, sequentialValues);
                     subResults.push(newObj);
                 }
             }
@@ -328,18 +308,16 @@ class tDeconcat extends DataTransformation {
         return results;
     }
 
-    private createDeconcatObject(item: IDataTransformationClip, values: unknown[]): IDataTransformationClip {
+    private createDeconcatObject(item: IDataTransformationClip, sharedKeys: string[], values: unknown[]): IDataTransformationClip {
         const newObj: IDataTransformationClip = {};
 
         this.deconcatKeys.forEach((key, index) => {
             newObj[key] = values[index];
         });
 
-        Object.keys(item).forEach((key: string) => {
-            if (!this.deconcatKeys.includes(key)) {
-                newObj[key] = item[key];
-            }
-        });
+        for (const key of sharedKeys) {
+            newObj[key] = item[key];
+        }
 
         return newObj;
     }
