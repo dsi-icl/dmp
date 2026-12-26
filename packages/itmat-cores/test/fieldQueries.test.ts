@@ -18,6 +18,7 @@ const reads: string[] = [];
 const metadataReads: string[] = [];
 const fieldQueries: unknown[] = [];
 const fieldResults: unknown[] = [];
+const dataPipelines: Record<string, unknown>[][] = [];
 
 beforeAll(async () => {
     server = await MongoMemoryServer.create();
@@ -59,13 +60,21 @@ beforeAll(async () => {
         { ...rows[0], dataVersion: 'v2', value: 2, life: { ...life, createdTime: 2 } },
         { ...rows[1], properties: { subject: 's', site: 'B' }, value: 3, life: { ...life, createdTime: 3 } },
         { ...rows[0], fieldId: 'visibleByVisit', properties: { subject: 's', visit: 2, site: 'A' } },
+        { ...rows[0], fieldId: 'visibleByVisit', properties: { subject: 's', visit: 3, site: 'A' } },
+        {
+            ...rows[0], fieldId: 'visibleByVisit', properties: { subject: 's', visit: 3, site: 'A' },
+            id: 'removed', metadata: { note: 'obsolete' }, value: null, life: { ...life, createdTime: 2, deletedTime: 2 }
+        },
         { ...rows[0], fieldId: 'visibleDeleted', value: null, life: { ...life, createdTime: 4, deletedTime: 4 } }
     ];
     await database.collection('data').insertMany(data);
     await database.collection('cold').insertMany(data);
     client.on('commandStarted', ({ command }) => {
         if (['roles', 'studies'].includes(command['find'])) metadataReads.push(command['find']);
-        if (['data', 'cold'].includes(command['aggregate'])) reads.push(command['aggregate']);
+        if (['data', 'cold'].includes(command['aggregate'])) {
+            reads.push(command['aggregate']);
+            dataPipelines.push(command['pipeline']);
+        }
         if (command['aggregate'] === 'fields') fieldQueries.push(command['pipeline'][0].$match);
     });
     client.on('commandSucceeded', ({ commandName, reply }) => {
@@ -85,6 +94,7 @@ beforeEach(() => {
     metadataReads.length = 0;
     fieldQueries.length = 0;
     fieldResults.length = 0;
+    dataPipelines.length = 0;
 });
 
 test('limits dictionary reads to the requested IDs without granting access to hidden fields', async () => {
@@ -236,6 +246,24 @@ test('keeps property groups, field restrictions, duplicates and deletion semanti
     expect(rows.map(row => row.fieldId)).toEqual(['visible1', 'visibleSecondVisit', 'visibleByVisit', 'visibleByVisit', 'visible0', 'visible1']);
     expect(rows.filter(row => row.fieldId === 'visibleByVisit').map(row => row.properties['visit']).sort()).toEqual([1, 2]);
     expect(reads).toEqual(['data', 'data', 'data']);
+});
+
+test.each(['data', 'cold', 'latest'])('drops unused metadata before grouping multi-row fields (%s)', async mode => {
+    const fieldId = 'visibleByVisit';
+    const ids = [fieldId];
+    const rows = mode === 'latest'
+        ? await core.getDataLatest(requester, 'study', ids)
+        : await core.getStudyData(requester, 'study', ids, 'v1', undefined, false, false, mode === 'cold');
+    const visits = mode === 'latest' ? [1, 2, 3] : [1, 2];
+    const expected = visits.map(visit => ({
+        studyId: 'study', fieldId, properties: { subject: 's', visit, site: 'A' }, value: visit === 3 ? null : 1,
+        ...(mode === 'latest' ? {} : { dataVersion: 'v1' })
+    }));
+    expect(rows).toHaveLength(expected.length);
+    expect(rows).toEqual(expect.arrayContaining(expected));
+    const pipeline = dataPipelines[0];
+    const group = pipeline.findIndex(stage => '$group' in stage);
+    expect(pipeline[group - 1]).toMatchObject({ $project: { _id: 0, id: 0, metadata: 0 } });
 });
 
 test('latest reads keep the latest record and omit version information', async () => {
