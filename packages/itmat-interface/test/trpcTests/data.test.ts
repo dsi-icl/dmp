@@ -896,6 +896,15 @@ if (global.hasMinio) {
             const data = await db.collections.data_collection.find({ studyId: study.id }).toArray();
             expect(data).toHaveLength(0);
         });
+        test('Upload successive values for the same field and properties in one batch', async () => {
+            await authorisedUser.post('/trpc/data.createStudyField')
+                .send({ studyId: study.id, fieldName: 'Test Field 1', fieldId: '1', dataType: enumDataTypes.INTEGER });
+            const data = Array.from({ length: 10 }, (_, i) => ({ fieldId: '1', value: String(i), properties: { SubjectId: 'S1' } }));
+            const response = await authorisedUser.post('/trpc/data.uploadStudyData').send({ studyId: study.id, data });
+            expect(response.status).toBe(200);
+            const rows = await db.collections.data_collection.find({ studyId: study.id }).sort({ 'life.createdTime': 1 }).toArray();
+            expect(rows.map(row => row.value)).toEqual(data.map(clip => Number(clip.value)));
+        });
         test('Upload a data clip (duplicate data clips)', async () => {
             await authorisedUser.post('/trpc/data.createStudyField')
                 .send({

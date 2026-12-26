@@ -2,7 +2,7 @@
 import { AggregationCursor, MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ObjectStore } from '@itmat-broker/itmat-commons';
-import { enumConfigType, enumDataTypes, IUserWithoutToken } from '@itmat-broker/itmat-types';
+import { enumConfigType, enumCoreErrors, enumDataTypes, IUserWithoutToken } from '@itmat-broker/itmat-types';
 import { DataCore } from '../src/coreFunc/dataCore';
 import { FileCore } from '../src/coreFunc/fileCore';
 import { PermissionCore } from '../src/coreFunc/permissionCore';
@@ -15,6 +15,7 @@ let client: MongoClient;
 let core: DataCore;
 const requester = { id: 'reader' } as IUserWithoutToken;
 const reads: string[] = [];
+const metadataReads: string[] = [];
 const fieldQueries: unknown[] = [];
 
 beforeAll(async () => {
@@ -62,6 +63,7 @@ beforeAll(async () => {
     await database.collection('data').insertMany(data);
     await database.collection('cold').insertMany(data);
     client.on('commandStarted', ({ command }) => {
+        if (['roles', 'studies'].includes(command['find'])) metadataReads.push(command['find']);
         if (['data', 'cold'].includes(command['aggregate'])) reads.push(command['aggregate']);
         if (command['aggregate'] === 'fields') fieldQueries.push(command['pipeline'][0].$match);
     });
@@ -74,6 +76,7 @@ afterAll(async () => {
 
 beforeEach(() => {
     reads.length = 0;
+    metadataReads.length = 0;
     fieldQueries.length = 0;
 });
 
@@ -86,6 +89,35 @@ test('limits dictionary reads to the requested IDs without granting access to hi
     expect(fieldQueries).toHaveLength(2);
     for (const match of fieldQueries) {
         expect(match).toMatchObject({ $and: expect.arrayContaining([{ fieldId: { $in: ids } }]) });
+    }
+});
+
+test('reuses upload metadata, checks permissions per row and reloads roles on the next request', async () => {
+    const writer = { ...requester, id: 'writer' };
+    const db = client.db();
+    const role = await db.collection('roles').insertOne({
+        studyId: 'study', users: [writer.id], life: { deletedTime: null },
+        dataPermissions: [{ fields: ['^visible'], permission: 6, dataProperties: { site: ['^A$'] } }]
+    });
+    const clip = { fieldId: 'visible0', value: '42', properties: { site: 'A' } };
+    try {
+        const results = await core.uploadData(writer, 'study', [
+            clip, { ...clip, properties: { site: 'B' } }, { ...clip, fieldId: 'hidden' }, { ...clip, fieldId: 'visible1' }
+        ]);
+        expect(results).toMatchObject([
+            { id: '0', successful: true },
+            { id: '1', successful: false, code: enumCoreErrors.NO_PERMISSION_ERROR },
+            { id: '2', successful: false, code: enumCoreErrors.NO_PERMISSION_ERROR },
+            { id: '3', successful: true }
+        ]);
+        expect(metadataReads.sort()).toEqual(['roles', 'studies']);
+        expect(fieldQueries).toMatchObject([{ $and: expect.arrayContaining([{ fieldId: { $in: ['visible0', 'hidden', 'visible1'] } }]) }]);
+        await db.collection('roles').updateOne({ _id: role.insertedId }, { $set: { 'dataPermissions.0.permission': 4 } });
+        expect(await core.uploadData(writer, 'study', [clip])).toMatchObject([{ successful: false, code: enumCoreErrors.NO_PERMISSION_ERROR }]);
+        expect(await db.collection('data').countDocuments({ 'life.createdUser': writer.id })).toBe(2);
+    } finally {
+        await db.collection('roles').deleteOne({ _id: role.insertedId });
+        await db.collection('data').deleteMany({ 'life.createdUser': writer.id });
     }
 });
 

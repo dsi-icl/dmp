@@ -567,7 +567,12 @@ export class DataCore {
 
         const availableDataVersions: Array<string | null> = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
         availableDataVersions.push(null);
-        const availableFields = await this.getStudyFields(requester, studyId, availableDataVersions);
+        const roles = await this.permissionCore.getRolesOfUser(requester, requester.id, studyId);
+        if (roles.length === 0) {
+            throw new CoreError(enumCoreErrors.NO_PERMISSION_ERROR, enumCoreErrors.NO_PERMISSION_ERROR);
+        }
+        const fieldIds = [...new Set(data.map(clip => clip.fieldId))];
+        const availableFields = await this.readStudyFields(roles, studyId, availableDataVersions, fieldIds);
         const availableFieldsMapping: Record<string, IField> = availableFields.reduce((acc: Record<string, IField>, el: IField) => {
             acc[el.fieldId] = el;
             return acc;
@@ -578,10 +583,12 @@ export class DataCore {
 
         const response: IGenericResponse[] = [];
         let bulk = this.db.collections.data_collection.initializeUnorderedBulkOp();
+        const keysThisMillisecond = new Set<string>();
+        let createdTime = Date.now();
         let counter = -1; // index of the data
         for (const dataClip of data) {
             counter++;
-            const hasPermission = await this.permissionCore.checkFieldOrDataPermission(requester, studyId, dataClip, enumDataAtomicPermissions.WRITE);
+            const hasPermission = this.permissionCore.rolesAllowEntry(roles, dataClip, enumDataAtomicPermissions.WRITE);
             if (!hasPermission) {
                 response.push(makeGenericResponse(counter.toString(), false, enumCoreErrors.NO_PERMISSION_ERROR, enumCoreErrors.NO_PERMISSION_ERROR));
                 continue;
@@ -737,6 +744,18 @@ export class DataCore {
                 response.push(makeGenericResponse(counter.toString(), true, undefined, `Field ${dataClip.fieldId} value ${dataClip.value} successfully uploaded.`));
             }
 
+            // The unique index includes field, properties and creation time in milliseconds.
+            const key = JSON.stringify([dataClip.fieldId, dataClip.properties]);
+            let now = Date.now();
+            while (now === createdTime && keysThisMillisecond.has(key)) {
+                await new Promise(resolve => setTimeout(resolve, 1));
+                now = Date.now();
+            }
+            if (now !== createdTime) {
+                keysThisMillisecond.clear();
+                createdTime = now;
+            }
+            keysThisMillisecond.add(key);
             bulk.insert({
                 id: uuid(),
                 studyId: study.id,
@@ -745,7 +764,7 @@ export class DataCore {
                 value: parsedValue,
                 properties: dataClip.properties,
                 life: {
-                    createdTime: Date.now(),
+                    createdTime,
                     createdUser: requester.id,
                     deletedTime: null,
                     deletedUser: null
