@@ -74,6 +74,14 @@ export class JobCore {
         return await this.db.collections.jobs_collection.find(filter).toArray();
     }
 
+    public async hasPendingMonitor(name: string): Promise<boolean> {
+        const job = await this.db.collections.jobs_collection.findOne(
+            { name, type: enumJobType.LXD_MONITOR, status: enumJobStatus.PENDING },
+            { projection: { _id: 1 } }
+        );
+        return job !== null;
+    }
+
     /**
  * Edit an existing job by updating its priority, next execution time, or period.
  *

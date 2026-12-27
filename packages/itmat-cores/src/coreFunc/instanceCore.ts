@@ -450,10 +450,7 @@ export class InstanceCore {
         const jobType = enumJobType.LXD_MONITOR;
         const executorPath = '/lxd/monitor';
         const period =  1 * 60 * 1000; // set 5 minute future
-        // Check if there is a pending job for the user instances update
-        const existingJobs = await this.JobCore.getJob({ name: jobName, type: jobType, status: enumJobStatus.PENDING });
-
-        if (existingJobs.length === 0) {
+        if (!await this.JobCore.hasPendingMonitor(jobName)) {
             const metadata = {
                 operation: enumMonitorType.STATE,
                 userId: userId
@@ -464,13 +461,7 @@ export class InstanceCore {
 
         // Create a job for synchronizing instance deletion status between DB and LXD server
         const syncDeletionJobName = `Synchronize Deleted Instances for User: ${userId}`;
-        const existingSyncDeletionJobs = await this.JobCore.getJob({
-            name: syncDeletionJobName,
-            type: jobType,
-            status: enumJobStatus.PENDING
-        });
-
-        if (existingSyncDeletionJobs.length === 0) {
+        if (!await this.JobCore.hasPendingMonitor(syncDeletionJobName)) {
             const syncDeletionMetadata = {
                 operation: enumMonitorType.SYNC_DELETION,
                 userId: userId
@@ -712,15 +703,8 @@ export class InstanceCore {
         }
 
         // If the state is not available, trigger the monitor job if it doesn't exist
-        const existingMonitorJob = await this.JobCore.getJob({
-            name: `Update Instance Status of User: ${instance.userId}`,
-            type: enumJobType.LXD_MONITOR,
-            status: enumJobStatus.PENDING
-        });
-
-        if (existingMonitorJob.length === 0) {
-            // No pending monitor job, create one
-            const jobName = `Update Instance Status of User: ${instance.userId}`;
+        const jobName = `Update Instance Status of User: ${instance.userId}`;
+        if (!await this.JobCore.hasPendingMonitor(jobName)) {
             const jobType = enumJobType.LXD_MONITOR;
             const executorPath = '/lxd/monitor';
             const period = 5 * 60 * 1000; // 5 minute
