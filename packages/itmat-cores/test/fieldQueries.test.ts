@@ -16,6 +16,7 @@ let core: DataCore;
 const requester = { id: 'reader' } as IUserWithoutToken;
 const reads: string[] = [];
 const metadataReads: string[] = [];
+const metadataProjections: unknown[] = [];
 const fieldQueries: unknown[] = [];
 const fieldLimits: unknown[] = [];
 const fieldResults: unknown[] = [];
@@ -72,6 +73,7 @@ beforeAll(async () => {
     await database.collection('cold').insertMany(data);
     client.on('commandStarted', ({ command }) => {
         if (['roles', 'studies'].includes(command['find'])) metadataReads.push(command['find']);
+        if (['studies', 'configs'].includes(command['find'])) metadataProjections.push(command['projection']);
         if (['data', 'cold'].includes(command['aggregate'])) {
             reads.push(command['aggregate']);
             dataPipelines.push(command['pipeline']);
@@ -96,10 +98,41 @@ afterAll(async () => {
 beforeEach(() => {
     reads.length = 0;
     metadataReads.length = 0;
+    metadataProjections.length = 0;
     fieldQueries.length = 0;
     fieldLimits.length = 0;
     fieldResults.length = 0;
     dataPipelines.length = 0;
+});
+
+test('loads version IDs only when needed and checks config existence without reading file blocks', async () => {
+    const fields = ['visible0'];
+    const byVersion = await core.getStudyData(requester, 'study', fields, 'v1');
+    expect(byVersion).toMatchObject([{ fieldId: 'visible0', value: 1 }]);
+    expect(await core.getStudyData(requester, 'study', fields)).toEqual(byVersion);
+    expect(await core.getStudyFiles(requester, 'study', [], null)).toEqual([]);
+    expect(metadataProjections).toEqual([
+        { _id: 1 }, { _id: 1 },
+        { '_id': 0, 'id': 1, 'currentDataVersion': 1, 'dataVersions.id': 1 }, { _id: 1 },
+        { _id: 1 }, { _id: 1 }
+    ]);
+});
+
+test('still rejects a missing configuration and a deleted study before reading data', async () => {
+    const db = client.db();
+    const studyId = 'no-config';
+    await db.collection('roles').insertOne({ studyId, users: [requester.id], life: { deletedTime: null } });
+    await db.collection('studies').insertOne({ id: studyId, life: { deletedTime: null } });
+    try {
+        await expect(core.getDataLatest(requester, studyId)).rejects.toThrow('Study config not found.');
+        await db.collection('studies').updateOne({ id: studyId }, { $set: { 'life.deletedTime': 1 } });
+        await expect(core.getStudyData(requester, studyId, [], 'v1')).rejects.toThrow('Study does not exist.');
+        expect(fieldQueries).toEqual([]);
+        expect(reads).toEqual([]);
+    } finally {
+        await db.collection('roles').deleteOne({ studyId });
+        await db.collection('studies').deleteOne({ id: studyId });
+    }
 });
 
 test('limits dictionary reads to the requested IDs without granting access to hidden fields', async () => {
