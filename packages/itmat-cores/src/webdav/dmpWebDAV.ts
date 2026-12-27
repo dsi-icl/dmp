@@ -100,21 +100,10 @@ export class DMPFileSystem extends webdav.FileSystem {
                 const relative = pathArr.slice(2);
                 callback(owners.some(owner => hasPath(indexDrives(owner.nodes), relative)));
                 return;
+            } else if (pathArr[0] === this.studyDirName) {
+                callback(pathArr.length === 1 || (await this.studyCore.getStudyPaths(user, pathArr[1])).length > 0);
             } else {
-                if (pathArr.length === 1 && pathArr[0] === 'Study') {
-                    callback(true);
-                    return;
-                } else {
-                    const studies = await this.studyCore.getStudies(user);
-                    const study = studies.filter(el => el.name === pathArr[1])[0];
-                    if (!study) {
-                        callback(false);
-                        return;
-                    } else {
-                        callback(true);
-                        return;
-                    }
-                }
+                callback(false);
             }
         }
     }
@@ -310,12 +299,12 @@ export class DMPFileSystem extends webdav.FileSystem {
                 callback(undefined, [...new Set(children)]);
                 return;
             } else if (pathArr[0] === this.studyDirName) {
-                const studies = await this.studyCore.getStudies(user);
+                const studies = await this.studyCore.getStudyPaths(user, pathArr[1]);
                 if (pathArr.length === 1) {
                     callback(undefined, studies.map(el => el.name));
                     return;
                 } else {
-                    const study = studies.filter(el => el.name === pathArr[1])[0];
+                    const study = studies[0];
                     if (!study) {
                         callback(new Error('Path not found.'));
                         return;

@@ -13,6 +13,7 @@ let client: MongoClient;
 let core: StudyCore;
 const reader = { id: 'reader', type: enumUserTypes.STANDARD } as IUserWithoutToken;
 const reads: string[] = [];
+const studyReads: unknown[] = [];
 
 beforeAll(async () => {
     server = await MongoMemoryServer.create();
@@ -34,6 +35,7 @@ beforeAll(async () => {
     ]);
     client.on('commandStarted', ({ commandName, command }) => {
         if (commandName === 'find' || commandName === 'distinct') reads.push(commandName + ':' + command[commandName]);
+        if (command['find'] === 'studies') studyReads.push(command);
     });
 });
 
@@ -42,12 +44,39 @@ afterAll(async () => {
     await server?.stop();
 });
 
-beforeEach(() => { reads.length = 0; });
+beforeEach(() => {
+    reads.length = 0;
+    studyReads.length = 0;
+});
 
 test('lists only live studies with active memberships and skips the study read for an empty list', async () => {
     expect(await core.getStudies(reader)).toMatchObject([{ id: 'visible', name: 'visible' }]);
     expect(await core.getStudies({ ...reader, id: 'unknown' })).toEqual([]);
     expect(reads).toEqual(['distinct:roles', 'find:studies', 'distinct:roles']);
+});
+
+test('projects visible study paths and resolves a single exact name in MongoDB', async () => {
+    const visible = [{ id: 'visible', name: 'visible' }];
+    expect(await core.getStudyPaths(reader)).toEqual(visible);
+    expect(await core.getStudyPaths(reader, 'visible')).toEqual(visible);
+    expect(await core.getStudyPaths({ ...reader, id: 'unknown' }, 'visible')).toEqual([]);
+    const projection = { _id: 0, id: 1, name: 1 };
+    expect(studyReads).toMatchObject([
+        { projection },
+        { projection, filter: { name: 'visible' }, limit: 1 }
+    ]);
+    for (const name of ['Visible', 'private', 'revoked', 'deleted', 'missing']) {
+        expect(await core.getStudyPaths(reader, name)).toEqual([]);
+    }
+});
+
+test('admin study paths keep listing order and skip membership reads', async () => {
+    const admin = { ...reader, type: enumUserTypes.ADMIN };
+    const studies = await core.getStudies(admin);
+    expect(await core.getStudyPaths(admin)).toEqual(studies.map(({ id, name }) => ({ id, name })));
+    expect(await core.getStudyPaths(admin, 'private')).toEqual([{ id: 'private', name: 'private' }]);
+    expect(await core.getStudyPaths(admin, 'deleted')).toEqual([]);
+    expect(reads).not.toContain('distinct:roles');
 });
 
 test('checks membership again for each detail request and rejects inaccessible studies', async () => {

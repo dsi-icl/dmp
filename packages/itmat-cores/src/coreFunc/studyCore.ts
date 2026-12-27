@@ -18,14 +18,8 @@ export class StudyCore {
         this.permissionCore = permissionCore;
         this.fileCore = fileCore;
     }
-    /**
-     * Get the info of a study.
-     *
-     * @param studyId - The id of the study.
-     *
-     * @return IStudy - The object of IStudy.
-     */
-    public async getStudies(requester: IUserWithoutToken | undefined, studyId?: string) {
+
+    private async visibleStudyFilter(requester: IUserWithoutToken | undefined, studyId?: string) {
         if (!requester) {
             throw new CoreError(
                 enumCoreErrors.NOT_LOGGED_IN,
@@ -40,9 +34,22 @@ export class StudyCore {
             query.id = studyId;
         } else if (requester.type !== enumUserTypes.ADMIN) {
             const ids = await this.permissionCore.getUserStudyIds(requester);
-            if (!ids.length) return [];
+            if (!ids.length) return null;
             query.id = { $in: ids };
         }
+        return query;
+    }
+
+    /**
+     * Get the info of a study.
+     *
+     * @param studyId - The id of the study.
+     *
+     * @return IStudy - The object of IStudy.
+     */
+    public async getStudies(requester: IUserWithoutToken | undefined, studyId?: string) {
+        const query = await this.visibleStudyFilter(requester, studyId);
+        if (!query) return [];
         const studies = await this.db.collections.studies_collection.find(query).toArray();
         if (studies.length === 0 && studyId) {
             throw new CoreError(
@@ -51,6 +58,17 @@ export class StudyCore {
             );
         }
         return studies;
+    }
+
+    public async getStudyPaths(requester: IUserWithoutToken, name?: string) {
+        const query = await this.visibleStudyFilter(requester);
+        if (!query) return [];
+        if (name !== undefined) query.name = name;
+        const studies = this.db.collections.studies_collection.find<Pick<IStudy, 'id' | 'name'>>(query, {
+            projection: { _id: 0, id: 1, name: 1 }
+        });
+        if (name !== undefined) studies.limit(1);
+        return studies.toArray();
     }
 
     /**
