@@ -17,6 +17,7 @@ const requester = { id: 'reader' } as IUserWithoutToken;
 const reads: string[] = [];
 const metadataReads: string[] = [];
 const fieldQueries: unknown[] = [];
+const fieldLimits: unknown[] = [];
 const fieldResults: unknown[] = [];
 const dataPipelines: Record<string, unknown>[][] = [];
 
@@ -75,12 +76,15 @@ beforeAll(async () => {
             reads.push(command['aggregate']);
             dataPipelines.push(command['pipeline']);
         }
-        if (command['aggregate'] === 'fields') fieldQueries.push(command['pipeline'][0].$match);
+        if (command['aggregate'] === 'fields') {
+            fieldQueries.push(command['pipeline'][0].$match);
+            fieldLimits.push(command['pipeline'][2].$limit);
+        }
     });
     client.on('commandSucceeded', ({ commandName, reply }) => {
-        if (commandName !== 'aggregate') return;
-        const { cursor } = reply as { cursor: { ns: string; firstBatch: unknown[] } };
-        if (cursor.ns === database.databaseName + '.fields') fieldResults.push(...cursor.firstBatch);
+        if (commandName !== 'aggregate' && commandName !== 'getMore') return;
+        const { cursor } = reply as { cursor: { ns: string; firstBatch?: unknown[]; nextBatch?: unknown[] } };
+        if (cursor.ns === database.databaseName + '.fields') fieldResults.push(...(cursor.firstBatch ?? cursor.nextBatch ?? []));
     });
 });
 
@@ -93,6 +97,7 @@ beforeEach(() => {
     reads.length = 0;
     metadataReads.length = 0;
     fieldQueries.length = 0;
+    fieldLimits.length = 0;
     fieldResults.length = 0;
     dataPipelines.length = 0;
 });
@@ -234,6 +239,7 @@ test('a direct role-based read still checks the requester against the study', as
 
 test('reads the dictionary only once when all fields are requested', async () => {
     await core.getStudyData(requester, 'study');
+    expect(fieldResults).toHaveLength(104);
     expect(fieldResults).toContainEqual({ fieldId: 'visibleByVisit', properties: [{ name: 'visit' }] });
     expect(fieldQueries).toHaveLength(1);
 });
@@ -279,6 +285,40 @@ test.each(['data', 'cold', 'latest'])('drops unused metadata before grouping mul
     const pipeline = dataPipelines[0];
     const group = pipeline.findIndex(stage => '$group' in stage);
     expect(pipeline[group - 1]).toMatchObject({ $project: { _id: 0, id: 0, metadata: 0 } });
+});
+
+test('a single-field lookup does not fall back to an older live definition', async () => {
+    const fields = client.db().collection('fields');
+    const field = { studyId: 'study', fieldId: 'visibleRetired', dataVersion: 'v1' };
+    await fields.insertMany([
+        { ...field, life: { createdTime: 1, deletedTime: null } },
+        { ...field, life: { createdTime: 2, deletedTime: 2 } }
+    ]);
+    try {
+        expect(await core.getStudyFields(requester, 'study', 'v1', [field.fieldId])).toEqual([]);
+        expect(fieldLimits).toEqual([1]);
+    } finally {
+        await fields.deleteMany(field);
+    }
+});
+
+test.each(['data', 'cold', 'latest'])('stops at the newest permitted row only for a single scalar field (%s)', async mode => {
+    const read = async (ids: string[]) => mode === 'latest'
+        ? core.getDataLatest(requester, 'study', ids)
+        : core.getStudyData(requester, 'study', ids, 'v1', undefined, false, false, mode === 'cold');
+    expect(await read(['visible1'])).toMatchObject([{ value: 1 }]); // Newer row belongs to another site.
+    expect(await read(['visible0'])).toMatchObject([{ value: mode === 'latest' ? 2 : 1 }]);
+    expect(await read(['visibleDeleted'])).toMatchObject(mode === 'latest' ? [{ value: null }] : []);
+    for (const pipeline of dataPipelines) {
+        expect(pipeline.slice(1, 3)).toEqual([{ $sort: { 'life.createdTime': -1 } }, { $limit: 1 }]);
+    }
+
+    expect(await read(['visible0', 'visible1'])).toHaveLength(2);
+    expect(await read(['visibleByVisit'])).toHaveLength(mode === 'latest' ? 3 : 2);
+    expect(fieldLimits).toEqual([1, 1, 1, undefined, 1]);
+    for (const pipeline of dataPipelines.slice(3)) {
+        expect(pipeline).not.toContainEqual({ $limit: 1 });
+    }
 });
 
 test('latest reads keep the latest record and omit version information', async () => {
