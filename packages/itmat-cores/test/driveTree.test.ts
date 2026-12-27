@@ -160,12 +160,18 @@ test('rejects a tree with a different owner before writing any permissions', asy
 });
 
 test('copies files from the metadata already read for the quota check', async () => {
+    const drives = client.db().collection('drives');
+    const details = { description: 'Sample file', metadata: { visit: 3 } };
+    await drives.updateOne({ id: 'left' }, { $set: details });
     const copy = jest.spyOn(store, 'copyObject').mockImplementation(async () => undefined);
     try {
         await core.copyDrive(owner, 'root', 'target');
         expect(copy.mock.calls.map(call => call[1]).sort()).toEqual(['f1', 'f2']);
         expect(commands.filter(c => c === 'find:files')).toHaveLength(1);
         expect(commands.filter(c => c === 'find:drives')).toHaveLength(4);
+        const copied = await drives.findOne({ name: 'left', id: { $ne: 'left' } });
+        expect(copied).toMatchObject({ ...details, managerId: owner.id, type: enumDriveNodeTypes.FILE });
+        expect(copied?.['path']).toEqual(['base', 'target', expect.any(String), copied?.['parent'], copied?.['id']]);
     } finally {
         copy.mockRestore();
     }
@@ -182,6 +188,24 @@ test('reuses the same tree for a move and shared-user update', async () => {
         path: ['base', 'target', 'root', 'a', 'left'], sharedUsers: recipients
     });
     expect(await db.collection('drives').findOne({ id: 'target' })).toMatchObject({ children: ['root'] });
+});
+
+test('walks descendants without loading descriptions, metadata or sharing lists', async () => {
+    const drives = core.db.collections.drives_collection;
+    const find = jest.spyOn(drives, 'find');
+    const ids: string[] = [];
+    const files: string[] = [];
+    try {
+        await core.recursiveFindDrives(node('root', ['z', 'a']), files, ids);
+        expect(ids).toEqual(['root', 'z', 'right', 'a', 'left']);
+        expect(files).toEqual(['f2', 'f1']);
+        expect(find).toHaveBeenCalledTimes(2);
+        for (const [, options] of find.mock.calls) {
+            expect(options?.projection).toEqual({ _id: 0, id: 1, type: 1, children: 1, managerId: 1, path: 1, fileId: 1 });
+        }
+    } finally {
+        find.mockRestore();
+    }
 });
 
 test('deletes only reachable active drives and their files with one read per level', async () => {

@@ -7,6 +7,8 @@ import { ObjectStore } from '@itmat-broker/itmat-commons';
 import { makeGenericResponse } from '../utils';
 
 const creationParentProjection = { _id: 0, id: 1, path: 1, managerId: 1, sharedUsers: 1, type: 1 };
+const treeProjection = { _id: 0, id: 1, type: 1, children: 1, managerId: 1, path: 1, fileId: 1 };
+const copyProjection = { ...treeProjection, parent: 1, name: 1, description: 1, metadata: 1 };
 
 export class DriveCore {
     db: DBType;
@@ -461,7 +463,7 @@ export class DriveCore {
 
         let parentNode: IDrive | null = null;
         if (parentId) {
-            parentNode = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null });
+            parentNode = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null }, { projection: { id: 1, path: 1 } });
             if (!parentNode) {
                 throw new CoreError(
                     enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
@@ -560,7 +562,7 @@ export class DriveCore {
                 enumCoreErrors.NO_PERMISSION_ERROR
             );
         }
-        const targetParentDrive = await this.db.collections.drives_collection.findOne({ 'id': targetParentId, 'life.deletedTime': null });
+        const targetParentDrive = await this.db.collections.drives_collection.findOne({ 'id': targetParentId, 'life.deletedTime': null }, { projection: creationParentProjection });
         if (!targetParentDrive || (targetParentDrive.managerId !== requester.id && targetParentDrive.sharedUsers.filter(el => el.iid === requester.id && el.write === true).length === 0)) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
@@ -572,7 +574,7 @@ export class DriveCore {
         const userConfig = (await this.db.collections.configs_collection.findOne({ type: enumConfigType.USERCONFIG, key: requester.id }))?.properties ?? defaultSettings.userConfig;
 
         // update children drive parameters
-        const drives = await this.getDriveTree(driveToCopy);
+        const drives = await this.getDriveTree(driveToCopy, copyProjection);
 
         // check the size of the files does not exceed the limit
         const aggregationResult = await this.db.collections.files_collection.aggregate([
@@ -715,14 +717,16 @@ export class DriveCore {
         return drive;
     }
 
-    private async getDriveTree(root: IDrive) {
+    private async getDriveTree(root: IDrive, projection = treeProjection) {
         const nodes = new Map([[root.id, root]]);
         let level = [root];
         while (level.length) {
             const ids = level.flatMap(node => node.type === enumDriveNodeTypes.FOLDER ? node.children : [])
                 .filter(id => !nodes.has(id));
             if (!ids.length) break;
-            level = await this.db.collections.drives_collection.find({ 'id': { $in: ids }, 'life.deletedTime': null }).toArray();
+            level = await this.db.collections.drives_collection.find(
+                { 'id': { $in: ids }, 'life.deletedTime': null }, { projection }
+            ).toArray();
             for (const node of level) nodes.set(node.id, node);
         }
 
@@ -764,7 +768,9 @@ export class DriveCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        const drive = await this.db.collections.drives_collection.findOne({ 'id': driveId, 'life.deletedTime': null, 'managerId': requester.id });
+        const drive = await this.db.collections.drives_collection.findOne(
+            { 'id': driveId, 'life.deletedTime': null, 'managerId': requester.id }, { projection: treeProjection }
+        );
         if (!drive) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
