@@ -1,6 +1,9 @@
 /** @jest-environment node */
 import { v2 as webdav } from 'webdav-server';
-import type { IUserWithoutToken } from '@itmat-broker/itmat-types';
+import type { FileUpload, IUserWithoutToken } from '@itmat-broker/itmat-types';
+import { EventEmitter, once } from 'node:events';
+import type { Writable } from 'node:stream';
+import { finished } from 'node:stream/promises';
 import { DMPFileSystem } from '../src/webdav/dmpWebDAV';
 
 const user = { id: 'me' } as IUserWithoutToken;
@@ -20,7 +23,7 @@ function setup() {
     ];
     const drive = {
         getDrives: jest.fn(async (_user, _root, scope): Promise<Record<string, typeof mine>> => scope === 'own' ? { me: mine } : { alice: shared }),
-        copyDrive: jest.fn(), editDrive: jest.fn(), deleteDrive: jest.fn(), createDriveFolder: jest.fn()
+        copyDrive: jest.fn(), editDrive: jest.fn(), deleteDrive: jest.fn(), createDriveFolder: jest.fn(), createDriveFile: jest.fn()
     };
     const find = jest.fn().mockReturnValue({
         toArray: async () => [{ id: 'alice', firstname: 'Alice', lastname: 'Smith' }]
@@ -109,4 +112,64 @@ test('missing or partial paths fail once and never modify the drive', async () =
     expect(cb.mock.calls).toEqual([[expect.any(Error)], [expect.any(Error)], [expect.any(Error)]]);
     expect(drive.deleteDrive).not.toHaveBeenCalled();
     expect(drive.editDrive).not.toHaveBeenCalled();
+});
+
+async function openUpload(createDriveFile: (file: FileUpload) => Promise<void>, ctx = context) {
+    const { fs, drive } = setup();
+    drive.createDriveFile.mockImplementation(async (_user, _parent, _description, _type, file: FileUpload) => createDriveFile(file));
+    return new Promise<Writable>((resolve, reject) => {
+        void fs._openWriteStream(path('/My Drive/From/new.csv'), { context: ctx }, (err, stream) => {
+            if (err || !stream) reject(err);
+            else resolve(stream);
+        });
+    });
+}
+
+test('streams WebDAV bytes before EOF and waits for the drive entry before finishing', async () => {
+    const chunks: Buffer[] = [];
+    let saved = false;
+    const sink = await openUpload(async file => {
+        expect(file.filename).toBe('new.csv');
+        for await (const chunk of file.createReadStream()) chunks.push(chunk);
+        await new Promise(resolve => setImmediate(resolve));
+        saved = true;
+    });
+    const done = finished(sink);
+    const first = Buffer.alloc(128 * 1024, 42);
+    expect(sink.write(first)).toBe(false);
+    await once(sink, 'drain');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(Buffer.concat(chunks).equals(first)).toBe(true);
+    expect(saved).toBe(false);
+    sink.end('end');
+    await done;
+    expect(saved).toBe(true);
+    expect(Buffer.concat(chunks).equals(Buffer.concat([first, Buffer.from('end')]))).toBe(true);
+});
+
+test('propagates a storage failure without finishing the WebDAV write', async () => {
+    const sink = await openUpload(async file => {
+        await once(file.createReadStream(), 'readable');
+        throw new Error('upload failed');
+    });
+    const done = finished(sink);
+    sink.write('data');
+    await expect(done).rejects.toThrow('upload failed');
+    expect(sink.writableFinished).toBe(false);
+});
+
+test('closes the storage input if an HTTP request ends prematurely', async () => {
+    const request = new EventEmitter();
+    const ctx = Object.assign(Object.create(webdav.HTTPRequestContext.prototype), context, { request });
+    const inputClosed = jest.fn();
+    const sink = await openUpload(async file => {
+        const input = file.createReadStream();
+        input.once('close', inputClosed);
+        await finished(input);
+    }, ctx);
+    const done = finished(sink);
+    sink.write('partial');
+    request.emit('close');
+    await expect(done).rejects.toThrow('Upload interrupted.');
+    expect(inputClosed).toHaveBeenCalledTimes(1);
 });

@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { v2 as webdav } from 'webdav-server';
-import { Readable, Writable } from 'stream';
+import { PassThrough, Readable, Writable } from 'stream';
 import nodeFetch from 'node-fetch';
 import { IDrive, IUserWithoutToken, enumDriveNodeTypes, enumFileTypes } from '@itmat-broker/itmat-types';
 import { FileCore } from '../coreFunc/fileCore';
@@ -236,9 +236,6 @@ export class DMPFileSystem extends webdav.FileSystem {
         const user = ctx.context.user as any;
         const pathStr = path.toString();
         const pathArr = pathToArray(pathStr);
-        // eslint-disable-next-line @typescript-eslint/no-this-alias
-        const _this = this;
-        const fileBuffer: Uint8Array[] = [];
         if (pathArr.length <= 1) {
             callback(new Error('You can not edit the root node'));
             return;
@@ -250,30 +247,37 @@ export class DMPFileSystem extends webdav.FileSystem {
                 this.isCopying = false;
                 return callback(new Error('Path does not exist.'));
             }
-            let isFinalCalled = false;
+            const input = new PassThrough();
+            const upload = this.driveCore.createDriveFile(user, parentNode.id, undefined, enumFileTypes.UNKNOWN, {
+                createReadStream: () => input,
+                filename: path.fileName(),
+                mimetype: 'application/octet-stream',
+                encoding: 'utf-8'
+            });
             const writeableStream = new Writable({
-                write(chunk, encoding, callback) {
-                    fileBuffer.push(chunk);
-                    callback();
+                write(chunk, encoding, done) {
+                    input.write(chunk, encoding, done);
                 },
-                final(callback) {
-                    if (!isFinalCalled) {
-                        isFinalCalled = true;
-                        _this.driveCore.createDriveFile(
-                            user,
-                            parentNode.id,
-                            undefined,
-                            enumFileTypes.UNKNOWN,
-                            {
-                                createReadStream: () => Readable.from(Buffer.concat(fileBuffer)),
-                                filename: path.fileName(),
-                                mimetype: 'application/octet-stream',  // or a more accurate MIME type if known
-                                encoding: 'utf-8'
-                            }
-                        ).then(() => callback(null), callback);
-                    }
+                final(done) {
+                    input.end();
+                    // A WebDAV PUT must not report success until the drive entry is saved.
+                    upload.then(() => done(), done);
+                },
+                destroy(error, done) {
+                    input.destroy();
+                    done(error);
                 }
             });
+            upload.catch(error => writeableStream.destroy(error));
+            if (ctx.context instanceof webdav.HTTPRequestContext) {
+                const { request } = ctx.context;
+                const abort = () => {
+                    if (!request.complete) writeableStream.destroy(new Error('Upload interrupted.'));
+                };
+                request.once('close', abort);
+                writeableStream.once('close', () => request.off('close', abort));
+                if (request.destroyed) abort();
+            }
             if (this.isCopying) {
                 this.isCopying = false;
             }
