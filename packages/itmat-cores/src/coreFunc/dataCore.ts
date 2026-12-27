@@ -1200,6 +1200,11 @@ export class DataCore {
                     { $project: { _id: 0, id: 0, life: 0, metadata: 0, ...(latest ? { dataVersion: 0 } : {}) } }
                 ], { allowDiskUse: true }).toArray());
 
+                // A single-field batch is already grouped, even when it has many visits.
+                if (ids.length === 1) {
+                    byField.set(ids[0], rows);
+                    continue;
+                }
                 for (const row of rows) {
                     const list = byField.get(row.fieldId) ?? [];
                     list.push(row);
@@ -1213,7 +1218,17 @@ export class DataCore {
             // On failure, let in-flight reads finish without picking up more batches.
             nextBatch = batches.length;
         }
-        return ids.flatMap(id => byField.get(id) ?? []);
+        if (ids.length === 1) return byField.get(ids[0]) ?? [];
+        // Allocate once in request order, counting repeated selections separately.
+        const count = ids.reduce((total, id) => total + (byField.get(id)?.length ?? 0), 0);
+        const result = new Array<IData>(count);
+        let offset = 0;
+        for (const id of ids) {
+            const rows = byField.get(id);
+            if (!rows) continue;
+            for (let i = 0; i < rows.length; i++) result[offset++] = rows[i];
+        }
+        return result;
     }
 
     public genVersioningAggregation(keys: string[], hasVersioning: boolean) {
