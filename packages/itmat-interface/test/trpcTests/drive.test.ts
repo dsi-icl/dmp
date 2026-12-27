@@ -165,6 +165,9 @@ if (global.hasMinio) {
             const sharers = await user.get('/trpc/user.getUsers?input=' + encodeQueryParams({}));
             expect(sharers.status).toBe(200);
             expect(sharers.body.result.data.map(profile => profile.id)).toEqual([adminProfile.id]);
+            expect(sharers.body.result.data[0]).toMatchObject({ username: adminProfile.username, email: adminProfile.email });
+            expect(sharers.body.result.data[0]).not.toHaveProperty('password');
+            expect(sharers.body.result.data[0]).not.toHaveProperty('otpSecret');
         });
         test('Get drives of a user (Invalid root id)', async () => {
             const paramteres = {

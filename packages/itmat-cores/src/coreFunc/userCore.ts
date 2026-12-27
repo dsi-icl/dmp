@@ -14,6 +14,8 @@ import * as pubkeycrypto from '../utils/pubkeycrypto';
 import crypto from 'crypto';
 import fs from 'fs';
 
+const userProfileProjection = { password: 0, otpSecret: 0 };
+
 export class UserCore {
     db: DBType;
     mailer: Mailer;
@@ -113,11 +115,11 @@ export class UserCore {
 
         let user: IUserWithoutToken | null = null;
         if (userId) {
-            user = await this.db.collections.users_collection.findOne({ 'id': userId, 'life.deletedTime': null }, { projection: { password: 0, otpSecret: 0 } });
+            user = await this.db.collections.users_collection.findOne({ 'id': userId, 'life.deletedTime': null }, { projection: userProfileProjection });
         } else if (username) {
-            user = await this.db.collections.users_collection.findOne({ 'username': username, 'life.deletedTime': null }, { projection: { password: 0, otpSecret: 0 } });
+            user = await this.db.collections.users_collection.findOne({ 'username': username, 'life.deletedTime': null }, { projection: userProfileProjection });
         } else if (email) {
-            user = await this.db.collections.users_collection.findOne({ 'email': email, 'life.deletedTime': null }, { projection: { password: 0, otpSecret: 0 } });
+            user = await this.db.collections.users_collection.findOne({ 'email': email, 'life.deletedTime': null }, { projection: userProfileProjection });
         } else {
             return null;
         }
@@ -148,12 +150,13 @@ export class UserCore {
         }
 
         if (requester?.type === enumUserTypes.ADMIN) {
-            return includeDeleted ? await this.db.collections.users_collection.find({}).toArray() : await this.db.collections.users_collection.find({ 'life.deletedTime': null }).toArray();
+            const filter = includeDeleted ? {} : { 'life.deletedTime': null };
+            return await this.db.collections.users_collection.find(filter, { projection: userProfileProjection }).toArray();
         } else {
             // we return users who share files to this user
             const userIds = await this.db.collections.drives_collection.distinct('managerId', { 'sharedUsers.iid': requester.id });
             if (!userIds.length) return [];
-            return await this.db.collections.users_collection.find({ id: { $in: userIds } }).toArray();
+            return await this.db.collections.users_collection.find({ id: { $in: userIds } }, { projection: userProfileProjection }).toArray();
         }
     }
 
