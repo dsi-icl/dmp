@@ -1,6 +1,8 @@
 /** @jest-environment node */
 import express from 'express';
-import { Readable } from 'node:stream';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { PassThrough, Readable } from 'node:stream';
 import request from 'supertest';
 import { ObjectStore } from '@itmat-broker/itmat-commons';
 import { enumEventStatus, enumFileCategories, IUserWithoutToken } from '@itmat-broker/itmat-types';
@@ -58,4 +60,42 @@ test('streams the requested file as an attachment', async () => {
     const { app, downloadFile } = setup();
     downloadFile.mockResolvedValue(Readable.from(['sample data']));
     await request(app).get('/file/sample').expect('Content-Disposition', 'attachment; filename="sample.txt"').expect(200, 'sample data');
+});
+
+test.each(['waiting for storage', 'streaming'])('releases the source when the client disconnects while %s', async phase => {
+    const { app, downloadFile, insertOne } = setup();
+    const server = app.listen(0, '127.0.0.1');
+    const source = new PassThrough();
+    const closed = new Promise<void>(resolve => source.once('close', resolve));
+    const abort = new AbortController();
+    try {
+        await once(server, 'listening');
+        const { port } = server.address() as AddressInfo;
+        const disconnected = new Promise<void>(resolve => {
+            server.once('request', (_req, res) => res.once('close', resolve));
+        });
+        downloadFile.mockImplementation(async () => {
+            if (phase === 'waiting for storage') {
+                abort.abort();
+                await disconnected;
+            } else {
+                source.write('partial');
+            }
+            return source;
+        });
+        const response = fetch(`http://127.0.0.1:${port}/file/sample`, { signal: abort.signal });
+        if (phase === 'waiting for storage') {
+            await expect(response).rejects.toMatchObject({ name: 'AbortError' });
+        } else {
+            expect((await response).status).toBe(200);
+            abort.abort();
+        }
+        await closed;
+        expect(source.destroyed).toBe(true);
+        expect(insertOne).toHaveBeenCalledTimes(1);
+    } finally {
+        source.destroy();
+        server.close();
+        server.closeAllConnections();
+    }
 });

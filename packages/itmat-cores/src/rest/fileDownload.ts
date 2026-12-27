@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { pipeline } from 'node:stream/promises';
 import { CoreError, ILog, IUserWithoutToken, defaultSettings, enumAPIResolver, enumCoreErrors, enumEventStatus, enumEventType, enumFileCategories } from '@itmat-broker/itmat-types';
 import jwt from 'jsonwebtoken';
 import { userRetrieval } from '../authentication/pubkeyAuthentication';
@@ -135,13 +136,18 @@ export class FileDownloadController {
                     status: enumEventStatus.SUCCESS,
                     errors: ''
                 });
+                if (res.destroyed) return;
                 const stream = await this._objStore.downloadFile(buckerId, file.uri);
+                if (res.destroyed) {
+                    stream.destroy();
+                    return;
+                }
                 res.set('Content-Type', 'application/octet-stream');
                 res.set('Content-Type', 'application/download');
                 res.set('Content-Disposition', `attachment; filename="${file.fileName}"`);
-                stream.pipe(res, { end: true });
-                return;
+                await pipeline(stream, res);
             } catch (e) {
+                if (res.destroyed) return;
                 await this._db.collections.log_collection.insertOne({
                     ...log,
                     status: enumEventStatus.FAIL,
