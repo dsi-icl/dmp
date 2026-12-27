@@ -269,8 +269,8 @@ export class PermissionCore {
 
         const user = await this.db.collections.users_collection.findOne(
             { username: username },
-            { projection: { _id: 0, password: 0, otpSecret: 0 } }
-        ) as IUserWithoutToken | null;
+            { projection: { _id: 0, id: 1, type: 1 } }
+        );
 
         if (!user) {
             throw new CoreError(
@@ -284,42 +284,31 @@ export class PermissionCore {
                 'User is not a guest user.'
             );
         }
-        const publicStudies = await this.db.collections.studies_collection.find({
+        const studyIds = await this.db.collections.studies_collection.distinct('id', {
             'isPublic': true,
             'life.deletedTime': null
-        }).toArray();
-        if (publicStudies.length === 0) {
+        });
+        if (studyIds.length === 0) {
             return makeGenericResponse(user.id, true, undefined, 'No public studies found.');
         }
-        // Get all roles with Guest permission in public studies
-        // and add the user to those roles
-        const studyIds = publicStudies.map(study => study.id);
-        const guestRoles = await this.db.collections.roles_collection.find({
+        // Count eligible roles even when the guest is already a member.
+        const { matchedCount } = await this.db.collections.roles_collection.updateMany({
             'studyId': { $in: studyIds },
             'name': 'Guest',
             'dataPermissions': {
                 $elemMatch: { permission: { $bitsAllSet: 4 } }
             },
             'life.deletedTime': null
-        }).toArray();
+        }, { $addToSet: { users: user.id } });
 
-        if (guestRoles.length === 0) {
+        if (matchedCount === 0) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
                 'No guest roles found for public studies.'
             );
         }
-        // Update each guest role to include the user
-        const updatePromises = guestRoles.map(async role =>
-            this.db.collections.roles_collection.updateOne(
-                { id: role.id, users: { $ne: user.id } },
-                { $push: { users: user.id } }
-            )
-        );
 
-        await Promise.all(updatePromises);
-
-        return makeGenericResponse(user.id, true, undefined, `User added to ${updatePromises.length} public study roles`);
+        return makeGenericResponse(user.id, true, undefined, `User added to ${matchedCount} public study roles`);
     }
 
 
