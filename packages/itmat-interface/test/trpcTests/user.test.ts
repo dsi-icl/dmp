@@ -451,6 +451,23 @@ if (global.hasMinio) {
                 });
             expect(response.status).toBe(200);
             expect(response.body.result.data).toHaveLength(2);
+            for (const profile of response.body.result.data) {
+                expect(profile).not.toHaveProperty('password');
+                expect(profile).not.toHaveProperty('otpSecret');
+            }
+        });
+        test('Admins can include deleted profiles without their credentials', async () => {
+            const deletedTime = Date.now();
+            await db.collections.users_collection.updateOne({ id: userProfile.id }, { $set: { 'life.deletedTime': deletedTime } });
+            const active = await admin.get('/trpc/user.getUsers?input=' + encodeQueryParams({}));
+            expect(active.body.result.data.map(profile => profile.id)).toEqual([adminProfile.id]);
+
+            const all = await admin.get('/trpc/user.getUsers?input=' + encodeQueryParams({ includedDeleted: true }));
+            expect(all.body.result.data).toHaveLength(2);
+            const deleted = all.body.result.data.find(profile => profile.id === userProfile.id);
+            expect(deleted).toMatchObject({ username: userProfile.username, email: userProfile.email, life: { deletedTime } });
+            expect(deleted).not.toHaveProperty('password');
+            expect(deleted).not.toHaveProperty('otpSecret');
         });
         test('Get all users (user)', async () => {
             const paramteres = {
