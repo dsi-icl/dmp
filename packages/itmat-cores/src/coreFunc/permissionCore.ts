@@ -65,6 +65,10 @@ export class PermissionCore {
         return role !== null;
     }
 
+    public async getUserStudyIds(user: IUserWithoutToken) {
+        return this.db.collections.roles_collection.distinct('studyId', { 'users': user.id, 'life.deletedTime': null });
+    }
+
     /**
      * Get the roles of a study.
      *
