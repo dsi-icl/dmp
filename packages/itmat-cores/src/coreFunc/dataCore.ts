@@ -988,6 +988,23 @@ export class DataCore {
      * @returns IFile[] - The list of objects of IFile
      */
     public async getStudyFiles(requester: IUserWithoutToken | undefined, studyId: string, selectedFieldIds?: string[], dataVersion?: string | null | Array<string | null>, readable?: boolean, useCache?: boolean, forceUpdate?: boolean) {
+        return this.readStudyFiles(requester, studyId, { selectedFieldIds, dataVersion, readable, useCache, forceUpdate });
+    }
+
+    public async getStudyFileNames(requester: IUserWithoutToken, studyId: string) {
+        const files = await this.readStudyFiles(requester, studyId, { namesOnly: true });
+        return files.map(file => file.fileName ?? '');
+    }
+
+    private async readStudyFiles(requester: IUserWithoutToken | undefined, studyId: string, options: {
+        selectedFieldIds?: string[];
+        dataVersion?: string | null | Array<string | null>;
+        readable?: boolean;
+        useCache?: boolean;
+        forceUpdate?: boolean;
+        namesOnly?: boolean;
+    }) {
+        const { selectedFieldIds, dataVersion, readable, useCache, forceUpdate, namesOnly } = options;
         if (!requester) {
             throw new CoreError(
                 enumCoreErrors.NOT_LOGGED_IN,
@@ -1044,7 +1061,7 @@ export class DataCore {
                 const batchIds = fileDataRecords.slice(i, i + batchSize).map(el => String(el.value));
                 // Ask for one more than the maximum number of unique IDs so MongoDB can exhaust the cursor in the first reply.
                 batches[index] = await this.db.collections.files_collection.find({ id: { $in: batchIds } }, { allowDiskUse: true, batchSize: batchIds.length + 1 })
-                    .project({
+                    .project<Partial<IFile>>(namesOnly ? { _id: 0, fileName: 1 } : {
                         '_id': 0,
                         'fileType': 0,
                         'fileCategory': 0,

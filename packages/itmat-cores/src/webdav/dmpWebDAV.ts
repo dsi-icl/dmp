@@ -321,8 +321,8 @@ export class DMPFileSystem extends webdav.FileSystem {
                         return;
                     } else {
                         try {
-                            const files = await this.dataCore.getStudyFiles(user, study.id);
-                            callback(undefined, files.map(el => el.fileName ?? ''));
+                            const names = await this.dataCore.getStudyFileNames(user, study.id);
+                            callback(undefined, names);
                             return;
                         } catch {
                             callback(new Error('Failed to get study files.'));

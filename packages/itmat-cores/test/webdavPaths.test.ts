@@ -52,6 +52,16 @@ test('resolves names once per drive, preserves child order and matches complete 
     expect(exists.mock.calls).toEqual([[true], [false]]);
 });
 
+test('requests only file names for a study directory and preserves duplicate names', async () => {
+    const studies = { getStudies: async () => [{ id: 'study', name: 'Trial' }] };
+    const data = { getStudyFileNames: jest.fn(async () => ['b.csv', '', 'b.csv', 'a.csv']) };
+    const fs = new DMPFileSystem(...[{}, {}, {}, studies, data] as unknown as ConstructorParameters<typeof DMPFileSystem>);
+    const cb = jest.fn();
+    await fs._readDir(path('/Study/Trial'), info, cb);
+    expect(data.getStudyFileNames).toHaveBeenCalledWith(user, 'study');
+    expect(cb).toHaveBeenCalledWith(undefined, ['b.csv', '', 'b.csv', 'a.csv']);
+});
+
 test('lists only visible shared paths, without mutating path IDs or fetching unrelated users', async () => {
     const { fs, find, shared } = setup();
     const cb = jest.fn();
