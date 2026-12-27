@@ -196,8 +196,7 @@ export class StudyCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        const roleStudyRoles: enumStudyRoles[] = (await this.permissionCore.getRolesOfUser(requester, requester.id, studyId)).map(role => role.studyRole);
-        if (requester.type !== enumUserTypes.ADMIN && !roleStudyRoles.includes(enumStudyRoles.STUDY_MANAGER)) {
+        if (!await this.permissionCore.canManageStudy(requester, studyId)) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
                 'Only admin or study manager can edit a study.'
@@ -269,8 +268,7 @@ export class StudyCore {
         }
 
         // Check permissions - only admin or study manager can change visibility
-        const roleStudyRoles: enumStudyRoles[] = (await this.permissionCore.getRolesOfUser(requester, requester.id, studyId)).map(role => role.studyRole);
-        if (requester.type !== enumUserTypes.ADMIN && !roleStudyRoles.includes(enumStudyRoles.STUDY_MANAGER)) {
+        if (!await this.permissionCore.canManageStudy(requester, studyId)) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
                 'Only admin or study manager can change study visibility.'

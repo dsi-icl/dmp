@@ -1,8 +1,8 @@
-import { IField, enumDataTypes, ICategoricalOption, IValueVerifier, IGenericResponse, enumConfigType, defaultSettings, IAST, enumConditionOps, enumFileTypes, enumFileCategories, IFieldProperty, IFile, IData, enumASTNodeTypes, IRole, IStudyConfig, enumUserTypes, enumCoreErrors, IUserWithoutToken, CoreError, enumDataAtomicPermissions, enumDataTransformationOperation, enumCacheStatus, enumCacheType, FileUpload, enumStudyRoles, IDataSetSummary } from '@itmat-broker/itmat-types';
+import { IField, enumDataTypes, ICategoricalOption, IValueVerifier, IGenericResponse, enumConfigType, defaultSettings, IAST, enumConditionOps, enumFileTypes, enumFileCategories, IFieldProperty, IFile, IData, enumASTNodeTypes, IRole, IStudyConfig, enumCoreErrors, IUserWithoutToken, CoreError, enumDataAtomicPermissions, enumDataTransformationOperation, enumCacheStatus, enumCacheType, FileUpload, enumStudyRoles, IDataSetSummary } from '@itmat-broker/itmat-types';
 import { v4 as uuid } from 'uuid';
 import { DBType } from '../database/database';
 import { FileCore } from './fileCore';
-import { PermissionCore } from './permissionCore';
+import { DataRole, PermissionCore } from './permissionCore';
 import { makeGenericResponse, convertToBufferAndUpload, getJsonFileContents } from '../utils';
 import { UtilsCore } from './utilsCore';
 import { Collection, Filter } from 'mongodb';
@@ -151,7 +151,7 @@ export class DataCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        const roles = await this.permissionCore.getRolesOfUser(requester, requester.id, studyId);
+        const roles = await this.permissionCore.getDataRoles(requester, studyId);
         if (roles.length === 0) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
@@ -175,7 +175,7 @@ export class DataCore {
         return this.studyFieldCursor(roles, studyId, availableDataVersions, selectedFields).toArray();
     }
 
-    private studyFieldCursor(roles: IRole[], studyId: string, availableDataVersions: Array<string | null>, selectedFields?: string[], view: 'full' | 'query' = 'full') {
+    private studyFieldCursor(roles: DataRole[], studyId: string, availableDataVersions: Array<string | null>, selectedFields?: string[], view: 'full' | 'query' = 'full') {
         const regularExpressions: string[] = [];
         for (const role of roles) {
             for (const permission of role.dataPermissions) {
@@ -215,7 +215,7 @@ export class DataCore {
         }], { allowDiskUse: true });
     }
 
-    private async readQueryFields(roles: IRole[], studyId: string, versions: Array<string | null>, selectedFields?: string[], mode: 'data' | 'files' = 'data') {
+    private async readQueryFields(roles: DataRole[], studyId: string, versions: Array<string | null>, selectedFields?: string[], mode: 'data' | 'files' = 'data') {
         if (selectedFields?.length === 0) return [];
         const fields = this.studyFieldCursor(roles, studyId, versions, selectedFields, 'query');
         if (mode === 'files') fields.match({ dataType: enumDataTypes.FILE });
@@ -246,7 +246,7 @@ export class DataCore {
             );
         }
 
-        const roles = await this.permissionCore.getRolesOfUser(requester, requester.id, fieldInput.studyId);
+        const roles = await this.permissionCore.getDataRoles(requester, fieldInput.studyId);
         if (roles.length === 0) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
@@ -368,7 +368,7 @@ export class DataCore {
             );
         }
 
-        const roles = await this.permissionCore.getRolesOfUser(requester, requester.id, fieldInput.studyId);
+        const roles = await this.permissionCore.getDataRoles(requester, fieldInput.studyId);
         if (roles.length === 0) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
@@ -484,7 +484,7 @@ export class DataCore {
             );
         }
 
-        const roles = await this.permissionCore.getRolesOfUser(requester, requester.id, studyId);
+        const roles = await this.permissionCore.getDataRoles(requester, studyId);
         if (roles.length === 0) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
@@ -613,7 +613,7 @@ export class DataCore {
 
         const availableDataVersions: Array<string | null> = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
         availableDataVersions.push(null);
-        const roles = await this.permissionCore.getRolesOfUser(requester, requester.id, studyId);
+        const roles = await this.permissionCore.getDataRoles(requester, studyId);
         if (roles.length === 0) {
             throw new CoreError(enumCoreErrors.NO_PERMISSION_ERROR, enumCoreErrors.NO_PERMISSION_ERROR);
         }
@@ -852,7 +852,7 @@ export class DataCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        const roles = (await this.permissionCore.getRolesOfUser(requester, requester.id, studyId));
+        const roles = await this.permissionCore.getDataRoles(requester, studyId);
         if (roles.length === 0) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
@@ -956,7 +956,7 @@ export class DataCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        const roles = (await this.permissionCore.getRolesOfUser(requester, requester.id, studyId));
+        const roles = await this.permissionCore.getDataRoles(requester, studyId);
         if (roles.length === 0) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
@@ -1007,7 +1007,10 @@ export class DataCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        const roles = (await this.permissionCore.getRolesOfUser(requester, requester.id, studyId));
+        // The file cache key includes complete roles, not just their data permissions.
+        const roles = useCache
+            ? await this.permissionCore.getRolesOfUser(requester, requester.id, studyId)
+            : await this.permissionCore.getDataRoles(requester, studyId);
         if (roles.length === 0) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
@@ -1124,7 +1127,7 @@ export class DataCore {
     }
 
     private async readDataByRoles(
-        requester: IUserWithoutToken, roles: IRole[], studyId: string, dataVersions: Array<string | null>,
+        requester: IUserWithoutToken, roles: DataRole[], studyId: string, dataVersions: Array<string | null>,
         fieldIds: string[] | undefined, { fields, fromCold, mode = 'data' }: { fields?: QueryField[]; fromCold?: boolean; mode?: FieldQueryMode }
     ) {
         const dbCollection = fromCold || mode === 'latest' ? this.db.collections.colddata_collection : this.db.collections.data_collection;
@@ -1450,8 +1453,7 @@ export class DataCore {
             );
         }
 
-        const roles = await this.permissionCore.getRolesOfUser(requester, requester.id, studyId);
-        if (requester.type !== enumUserTypes.ADMIN && roles.every(el => el.studyRole !== enumStudyRoles.STUDY_MANAGER)) {
+        if (!await this.permissionCore.canManageStudy(requester, studyId)) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
                 enumCoreErrors.NO_PERMISSION_ERROR

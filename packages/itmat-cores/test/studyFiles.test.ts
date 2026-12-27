@@ -1,8 +1,9 @@
 /** @jest-environment node */
+import { Readable } from 'node:stream';
 import { MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ObjectStore } from '@itmat-broker/itmat-commons';
-import { enumConfigType, enumDataTypes, IUserWithoutToken } from '@itmat-broker/itmat-types';
+import { enumCacheStatus, enumConfigType, enumDataTypes, IUserWithoutToken } from '@itmat-broker/itmat-types';
 import { DataCore } from '../src/coreFunc/dataCore';
 import { FileCore } from '../src/coreFunc/fileCore';
 import { PermissionCore } from '../src/coreFunc/permissionCore';
@@ -30,6 +31,7 @@ beforeAll(async () => {
         configs_collection: database.collection('configs'),
         field_dictionary_collection: database.collection('fields'),
         data_collection: database.collection('data'),
+        cache_collection: database.collection('cache'),
         files_collection: database.collection('files'),
         users_collection: database.collection('users')
     } } as unknown as DBType;
@@ -83,6 +85,20 @@ beforeEach(() => {
 afterAll(async () => {
     await client?.close();
     await server?.stop();
+});
+
+test('still hits a file cache entry keyed by the complete roles', async () => {
+    const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
+    const keyHash = core.utilsCore.computeHash({ query: 'getStudyFiles', studyId: 'study', roles, fieldIds: ['visible'] });
+    await client.db().collection('cache').insertOne({ keyHash, uri: 'existing', status: enumCacheStatus.INUSE });
+    const download = jest.spyOn(core.objStore, 'downloadFile').mockResolvedValue(Readable.from(['{"files":[{"id":"cached"}]}']));
+    try {
+        expect(await core.getStudyFiles(requester, 'study', ['visible'], null, false, true)).toEqual([{ id: 'cached' }]);
+        expect(download).toHaveBeenCalledWith('cache', 'existing');
+        expect(reads).not.toContain('data');
+    } finally {
+        download.mockRestore();
+    }
 });
 
 test('reads metadata once and looks up only the visible file uploader', async () => {

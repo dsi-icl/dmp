@@ -3,6 +3,8 @@ import { DBType } from '../database/database';
 import { v4 as uuid } from 'uuid';
 import { makeGenericResponse } from '../utils';
 
+export type DataRole = Pick<IRole, 'dataPermissions'>;
+
 export class PermissionCore {
     db: DBType;
     constructor(db: DBType) {
@@ -57,9 +59,25 @@ export class PermissionCore {
         }
     }
 
+    public async getDataRoles(user: IUserWithoutToken, studyId: string) {
+        return this.db.collections.roles_collection.find<DataRole>(
+            { 'studyId': studyId, 'users': user.id, 'life.deletedTime': null },
+            { projection: { _id: 0, dataPermissions: 1 } }
+        ).toArray();
+    }
+
     public async hasStudyRole(user: IUserWithoutToken, studyId: string): Promise<boolean> {
         const role = await this.db.collections.roles_collection.findOne(
             { 'studyId': studyId, 'users': user.id, 'life.deletedTime': null },
+            { projection: { _id: 1 } }
+        );
+        return role !== null;
+    }
+
+    public async canManageStudy(user: IUserWithoutToken, studyId: string): Promise<boolean> {
+        if (user.type === enumUserTypes.ADMIN) return true;
+        const role = await this.db.collections.roles_collection.findOne(
+            { 'studyId': studyId, 'users': user.id, 'studyRole': enumStudyRoles.STUDY_MANAGER, 'life.deletedTime': null },
             { projection: { _id: 1 } }
         );
         return role !== null;
@@ -84,8 +102,7 @@ export class PermissionCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        const roles = await this.getRolesOfUser(requester, requester.id, studyId);
-        if (requester.type !== enumUserTypes.ADMIN && roles.every(role => role.studyRole !== enumStudyRoles.STUDY_MANAGER)) {
+        if (!await this.canManageStudy(requester, studyId)) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
                 enumCoreErrors.NO_PERMISSION_ERROR
@@ -106,16 +123,16 @@ export class PermissionCore {
      * @returns boolean
      */
     public async checkFieldOrDataPermission(user: IUserWithoutToken, studyId: string, entry: Partial<IField> | Partial<IData>, permission: enumDataAtomicPermissions) {
-        const roles = await this.getRolesOfUser(user, user.id, studyId);
+        const roles = await this.getDataRoles(user, studyId);
         return this.rolesAllowEntry(roles, entry, permission);
     }
 
-    public rolesAllowEntry(roles: IRole[], entry: Partial<IField> | Partial<IData>, permission: enumDataAtomicPermissions) {
+    public rolesAllowEntry(roles: DataRole[], entry: Partial<IField> | Partial<IData>, permission: enumDataAtomicPermissions) {
         return this.createEntryPermissionChecker(roles, permission)(entry);
     }
 
-    public createEntryPermissionChecker(roles: IRole[], permission: enumDataAtomicPermissions) {
-        const rolesByField = new Map<string, IRole[]>();
+    public createEntryPermissionChecker(roles: DataRole[], permission: enumDataAtomicPermissions) {
+        const rolesByField = new Map<string, DataRole[]>();
         const regexes = new Map<string, RegExp>();
         const matches = (patterns: string[], value: string) => patterns.some(pattern => {
             let regex = regexes.get(pattern);
@@ -168,8 +185,7 @@ export class PermissionCore {
             );
         }
 
-        const roles = await this.getRolesOfUser(requester, requester.id, studyId);
-        if (requester.type !== enumUserTypes.ADMIN && roles.every(role => role.studyRole !== enumStudyRoles.STUDY_MANAGER)) {
+        if (!await this.canManageStudy(requester, studyId)) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
                 enumCoreErrors.NO_PERMISSION_ERROR
@@ -230,8 +246,7 @@ export class PermissionCore {
                 enumCoreErrors.NO_PERMISSION_ERROR
             );
         }
-        const roles = await this.getRolesOfUser(requester, requester.id, role.studyId);
-        if (requester.type !== enumUserTypes.ADMIN && roles.every(role => role.studyRole !== enumStudyRoles.STUDY_MANAGER)) {
+        if (!await this.canManageStudy(requester, role.studyId)) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
                 enumCoreErrors.NO_PERMISSION_ERROR
@@ -334,8 +349,7 @@ export class PermissionCore {
                 enumCoreErrors.NO_PERMISSION_ERROR
             );
         }
-        const roles = await this.getRolesOfUser(requester, requester.id, role.studyId);
-        if (requester.type !== enumUserTypes.ADMIN && roles.every(role => role.studyRole !== enumStudyRoles.STUDY_MANAGER)) {
+        if (!await this.canManageStudy(requester, role.studyId)) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
                 enumCoreErrors.NO_PERMISSION_ERROR
