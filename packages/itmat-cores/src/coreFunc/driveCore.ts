@@ -6,6 +6,8 @@ import { UpdateFilter } from 'mongodb';
 import { ObjectStore } from '@itmat-broker/itmat-commons';
 import { makeGenericResponse } from '../utils';
 
+const creationParentProjection = { _id: 0, id: 1, path: 1, managerId: 1, sharedUsers: 1, type: 1 };
+
 export class DriveCore {
     db: DBType;
     fileCore: FileCore;
@@ -36,10 +38,10 @@ export class DriveCore {
         // check parent existence
         let parent;
         if (parentId) {
-            parent = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null });
+            parent = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null }, { projection: creationParentProjection });
         } else {
             // if parent is not specified, use default root node
-            parent = await this.db.collections.drives_collection.findOne({ managerId: requester.id, parent: null });
+            parent = await this.db.collections.drives_collection.findOne({ managerId: requester.id, parent: null }, { projection: creationParentProjection });
         }
 
         if (!parent || (parent.sharedUsers.filter(el => el.iid === requester.id && el.write === true).length === 0
@@ -93,7 +95,7 @@ export class DriveCore {
         await this.db.collections.drives_collection.insertOne(driveEntry);
 
         // update parent
-        await this.db.collections.drives_collection.findOneAndUpdate({ id: parent.id }, {
+        await this.db.collections.drives_collection.updateOne({ id: parent.id }, {
             $push: { children: driveEntry.id }
         });
 
@@ -121,7 +123,7 @@ export class DriveCore {
         // check parent existence
         let parent;
         if (parentId && parentId !== '') {
-            parent = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null });
+            parent = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null }, { projection: creationParentProjection });
             if (!parent) {
                 throw new CoreError(
                     enumCoreErrors.NO_PERMISSION_ERROR,
@@ -129,7 +131,7 @@ export class DriveCore {
                 );
             }
         } else {
-            parent = await this.db.collections.drives_collection.findOne({ managerId: requester.id, parent: null });
+            parent = await this.db.collections.drives_collection.findOne({ managerId: requester.id, parent: null }, { projection: creationParentProjection });
             if (!parent) {
                 throw new CoreError(
                     enumCoreErrors.NO_PERMISSION_ERROR,
@@ -198,7 +200,7 @@ export class DriveCore {
         await this.db.collections.drives_collection.insertOne(driveEntry);
 
         // update parent
-        await this.db.collections.drives_collection.findOneAndUpdate({ id: parent.id }, {
+        await this.db.collections.drives_collection.updateOne({ id: parent.id }, {
             $push: { children: driveEntry.id }
         });
 
@@ -224,7 +226,7 @@ export class DriveCore {
         // check parent existence
         let parent;
         if (parentId && parentId !== '') {
-            parent = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null });
+            parent = await this.db.collections.drives_collection.findOne({ 'id': parentId, 'life.deletedTime': null }, { projection: { type: 1 } });
             if (!parent) {
                 throw new CoreError(
                     enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
@@ -232,7 +234,7 @@ export class DriveCore {
                 );
             }
         } else {
-            parent = await this.db.collections.drives_collection.findOne({ managerId: requester.id, parent: null });
+            parent = await this.db.collections.drives_collection.findOne({ managerId: requester.id, parent: null }, { projection: { type: 1 } });
             if (!parent) {
                 throw new CoreError(
                     enumCoreErrors.CLIENT_MALFORMED_INPUT,
@@ -263,7 +265,7 @@ export class DriveCore {
                         createdDrives.push(existing);
                     }
                 }
-                const existing = await this.db.collections.drives_collection.findOne({ 'parent': currentParent, 'name': files[i].filename, 'life.deletedTime': null });
+                const existing = await this.db.collections.drives_collection.findOne({ 'parent': currentParent, 'name': files[i].filename, 'life.deletedTime': null }, { projection: { _id: 1 } });
                 if (!existing) {
                     let fileType = enumFileTypes.UNKNOWN;
                     if (Object.keys(enumFileTypes).includes((files[i]?.filename?.split('.').pop() || '').toUpperCase())) {
