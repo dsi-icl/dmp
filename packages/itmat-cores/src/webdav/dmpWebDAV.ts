@@ -75,37 +75,34 @@ export class DMPFileSystem extends webdav.FileSystem {
             .filter(owner => ownerName === undefined || owner.name === ownerName);
     }
 
+    // webdav-server checks existence again for each property on every listed child.
+    // Only reuse confirmed paths within this one authenticated PROPFIND request.
+    private readonly listedPaths = new WeakMap<webdav.RequestContext, Set<string>>();
+
     override async _fastExistCheck(ctx: webdav.RequestContext, path: webdav.Path, callback: (exists: boolean) => void): Promise<void> {
         const pathStr = path.toString();
-        const pathArr = pathToArray(pathStr);
-        const user = ctx.user as any;
+        let paths = this.listedPaths.get(ctx);
+        if (pathStr === '/' || paths?.has(pathStr)) return callback(true);
 
-        if (pathStr === '/') {
-            callback(true);
-            return;
-        } else {
-            if (pathArr[0] === 'My Drive') {
-                if (this.isCopying) {
-                    callback(true);
-                    return;
-                }
-                callback(hasPath(await this.ownDrives(user), pathArr));
-                return;
-            } else if (pathArr[0] === 'Shared') {
-                if (pathArr.length == 1) {
-                    callback(true);
-                    return;
-                }
-                const owners = await this.sharedDrives(user, pathArr[1]);
-                const relative = pathArr.slice(2);
-                callback(owners.some(owner => hasPath(indexDrives(owner.nodes), relative)));
-                return;
-            } else if (pathArr[0] === this.studyDirName) {
-                callback(pathArr.length === 1 || (await this.studyCore.getStudyPaths(user, pathArr[1])).length > 0);
-            } else {
-                callback(false);
-            }
+        const parts = pathToArray(pathStr);
+        if (parts[0] === this.myDriveDirName && this.isCopying) return callback(true);
+        if (!paths && ctx instanceof webdav.HTTPRequestContext && ctx.request.method === 'PROPFIND') {
+            paths = new Set();
+            this.listedPaths.set(ctx, paths);
         }
+
+        const user = ctx.user as unknown as IUserWithoutToken;
+        let exists = false;
+        if (parts[0] === this.myDriveDirName) {
+            exists = hasPath(await this.ownDrives(user), parts);
+        } else if (parts[0] === this.sharedDirName) {
+            exists = parts.length === 1 || (await this.sharedDrives(user, parts[1]))
+                .some(owner => hasPath(indexDrives(owner.nodes), parts.slice(2)));
+        } else if (parts[0] === this.studyDirName) {
+            exists = parts.length === 1 || (await this.studyCore.getStudyPaths(user, parts[1])).length > 0;
+        }
+        if (exists) paths?.add(pathStr);
+        callback(exists);
     }
 
     override _displayName(path: webdav.Path, ctx: webdav.DisplayNameInfo, callback: webdav.ReturnCallback<string>): void {
@@ -285,23 +282,32 @@ export class DMPFileSystem extends webdav.FileSystem {
             return;
         } else {
             const pathArr = pathToArray(pathStr);
+            const listed = (names: string[]) => {
+                const paths = this.listedPaths.get(ctx.context);
+                if (paths) {
+                    for (const name of names) {
+                        if (name && !name.includes('/')) paths.add(pathStr + '/' + name);
+                    }
+                }
+                callback(undefined, names);
+            };
             if (pathArr[0] === this.myDriveDirName) {
-                callback(undefined, getDirectChildren(await this.ownDrives(user), pathArr));
+                listed(getDirectChildren(await this.ownDrives(user), pathArr));
                 return;
             } else if (pathArr[0] === this.sharedDirName) {
                 const owners = await this.sharedDrives(user, pathArr[1]);
                 if (pathArr.length === 1) {
-                    callback(undefined, owners.map(owner => owner.name));
+                    listed(owners.map(owner => owner.name));
                     return;
                 }
                 const relative = pathArr.slice(2);
                 const children = owners.flatMap(owner => getDirectChildren(indexDrives(owner.nodes), relative));
-                callback(undefined, [...new Set(children)]);
+                listed([...new Set(children)]);
                 return;
             } else if (pathArr[0] === this.studyDirName) {
                 const studies = await this.studyCore.getStudyPaths(user, pathArr[1]);
                 if (pathArr.length === 1) {
-                    callback(undefined, studies.map(el => el.name));
+                    listed(studies.map(el => el.name));
                     return;
                 } else {
                     const study = studies[0];
@@ -311,7 +317,7 @@ export class DMPFileSystem extends webdav.FileSystem {
                     } else {
                         try {
                             const names = await this.dataCore.getStudyFileNames(user, study.id);
-                            callback(undefined, names);
+                            listed(names);
                             return;
                         } catch {
                             callback(new Error('Failed to get study files.'));
