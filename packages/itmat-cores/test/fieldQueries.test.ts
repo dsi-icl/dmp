@@ -16,6 +16,7 @@ let core: DataCore;
 const requester = { id: 'reader' } as IUserWithoutToken;
 const reads: string[] = [];
 const metadataReads: string[] = [];
+const roleProjections: unknown[] = [];
 const metadataProjections: unknown[] = [];
 const fieldQueries: unknown[] = [];
 const fieldLimits: unknown[] = [];
@@ -74,6 +75,7 @@ beforeAll(async () => {
     await database.collection('cold').insertMany(data);
     client.on('commandStarted', ({ command }) => {
         if (['roles', 'studies'].includes(command['find'])) metadataReads.push(command['find']);
+        if (command['find'] === 'roles') roleProjections.push(command['projection']);
         if (['studies', 'configs'].includes(command['find'])) metadataProjections.push(command['projection']);
         if (['data', 'cold'].includes(command['aggregate'])) {
             reads.push(command['aggregate']);
@@ -100,6 +102,7 @@ afterAll(async () => {
 beforeEach(() => {
     reads.length = 0;
     metadataReads.length = 0;
+    roleProjections.length = 0;
     metadataProjections.length = 0;
     fieldQueries.length = 0;
     fieldLimits.length = 0;
@@ -244,6 +247,7 @@ test.each(['data', 'cold', 'latest'])('reads roles and study once for selected f
         : await core.getStudyData(requester, 'study', ids, 'v1', undefined, false, false, mode === 'cold');
     expect(rows).toMatchObject([{ fieldId: 'visible1', value: 1 }, { fieldId: 'visible0', value: mode === 'latest' ? 2 : 1 }]);
     expect(metadataReads.sort()).toEqual(['roles', 'studies']);
+    expect(roleProjections).toEqual([{ _id: 0, dataPermissions: 1 }]);
     expect(fieldQueries).toHaveLength(1);
     expect(fieldResults).toHaveLength(2);
     expect(fieldResults).toEqual(expect.arrayContaining([
