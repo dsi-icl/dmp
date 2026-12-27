@@ -260,6 +260,27 @@ test.each([false, true])('batches 100 compatible fields and restores requested o
     expect(reads).toEqual(Array(5).fill(cold ? 'cold' : 'data'));
 });
 
+test('returns a single multi-row result without copying the cursor array', async () => {
+    const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
+    const fetch = jest.spyOn(AggregationCursor.prototype, 'toArray');
+    try {
+        const rows = await core.getDataByRoles(requester, roles, 'study', ['v1'], ['visibleByVisit']);
+        expect(rows).toHaveLength(2);
+        expect(rows).toBe(await fetch.mock.results.at(-1)?.value);
+    } finally {
+        fetch.mockRestore();
+    }
+});
+
+test('repeats the entire visit group in order without reading it twice', async () => {
+    const ids = ['visibleByVisit', 'hidden', 'visible0', 'visibleDeleted', 'visibleByVisit'];
+    const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
+    const rows = await core.getDataByRoles(requester, roles, 'study', ['v1'], ids);
+    expect(rows.map(row => row.fieldId)).toEqual(['visibleByVisit', 'visibleByVisit', 'visible0', 'visibleByVisit', 'visibleByVisit']);
+    expect(rows.slice(3)).toEqual(rows.slice(0, 2));
+    expect(reads).toEqual(['data', 'data']);
+});
+
 test('keeps property groups, field restrictions, duplicates and deletion semantics', async () => {
     const ids = ['visible1', 'hidden', 'visibleSecondVisit', 'visibleByVisit', 'visibleDeleted', 'visible0', 'visible1'];
     const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
