@@ -2,12 +2,35 @@
 import { MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { Mailer } from '@itmat-broker/itmat-commons';
-import { enumJobStatus, enumJobType } from '@itmat-broker/itmat-types';
+import { enumInstanceStatus, enumJobStatus, enumJobType, enumOpeType, IInstance } from '@itmat-broker/itmat-types';
 import { InstanceCore } from '../src/coreFunc/instanceCore';
 import { JobCore } from '../src/coreFunc/jobCore';
 import type { UserCore } from '../src/coreFunc/userCore';
 import type { DBType } from '../src/database/database';
 import type { IConfiguration } from '../src/utils';
+
+test('resets an expired lifespan once but still requests a stop for a running instance at zero', async () => {
+    const expired = { id: 'expired', config: {}, createAt: 0, lifeSpan: 1, status: enumInstanceStatus.STOPPED };
+    const running = { ...expired, id: 'running', lifeSpan: 0, status: enumInstanceStatus.RUNNING };
+    const instances = {
+        find: () => ({ toArray: async () => [{ ...expired }, { ...running }] }),
+        updateOne: jest.fn()
+    };
+    const db = { collections: { instance_collection: instances } } as unknown as DBType;
+    const jobs = new JobCore(db);
+    jest.spyOn(jobs, 'hasPendingMonitor').mockResolvedValue(true);
+    const core = new InstanceCore(db, {} as Mailer, {} as IConfiguration, jobs, {} as UserCore);
+    const stop = jest.spyOn(core, 'startStopInstance').mockResolvedValue(running as IInstance);
+
+    expect((await core.getInstances('owner')).map(i => i.lifeSpan)).toEqual([0, 0]);
+    expect(stop).toHaveBeenCalledWith('owner', 'running', enumOpeType.STOP);
+    expect(instances.updateOne).toHaveBeenCalledWith({ id: 'expired' }, { $set: { lifeSpan: 0 } });
+    expired.lifeSpan = 0;
+    running.status = enumInstanceStatus.STOPPING;
+    await core.getInstances('owner');
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(instances.updateOne).toHaveBeenCalledTimes(1);
+});
 
 test('checks pending monitors without fetching histories or rescheduling claimed jobs', async () => {
     const server = await MongoMemoryServer.create();

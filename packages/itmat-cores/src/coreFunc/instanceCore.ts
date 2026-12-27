@@ -503,15 +503,9 @@ export class InstanceCore {
                     await this.startStopInstance(userId, instance.id, enumOpeType.STOP);
                 }
 
-                await this.db.collections.instance_collection.updateOne(
-                    { id: instance.id },
-                    {
-                        $set: {
-                            lifeSpan: 0  // Reset lifespan to zero as it's now considered ended
-                        }
-                    }
-                );
-
+                if (instance.lifeSpan !== 0) {
+                    await this.db.collections.instance_collection.updateOne({ id: instance.id }, { $set: { lifeSpan: 0 } });
+                }
             }
             // Ensure instance config and limits exist
             const cpuLimit = 'limits.cpu' in instance.config ? parseInt(instance.config['limits.cpu'] as string) : 1;
