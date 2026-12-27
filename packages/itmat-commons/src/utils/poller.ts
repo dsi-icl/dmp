@@ -118,6 +118,8 @@ export class JobScheduler {
             $set: { claim: { id: randomUUID(), expiresAt: now + CLAIM_DURATION_MS } }
         }, {
             sort: this.config.usePriority ? { priority: -1, nextExecutionTime: 1 } : { nextExecutionTime: 1 },
+            // Limit only the worker's reply. Retry checks and stored history still use all attempts.
+            projection: { history: { $slice: -1 } },
             returnDocument: 'after'
         });
     }
