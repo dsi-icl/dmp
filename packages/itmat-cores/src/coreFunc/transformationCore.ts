@@ -490,15 +490,20 @@ class tFlatten extends DataTransformation {
             return item;
         }
 
-        const flattenedItem: IDataTransformationClip = { ...item };
+        // Omit the source while copying instead of deleting a property on every output row.
+        let flattenedItem: IDataTransformationClip;
+        if (this.keepFlattenedKey) {
+            flattenedItem = { ...item };
+        } else {
+            const { [this.flattenedKey]: __unused__source, ...rest } = item;
+            flattenedItem = rest;
+        }
+
         for (const key in objectToFlatten) {
+            if (!this.keepFlattenedKey && key === this.flattenedKey) continue;
             if (!this.keepFlattened || !(key in item)) {
                 flattenedItem[key] = objectToFlatten[key];
             }
-        }
-
-        if (!this.keepFlattenedKey) {
-            delete flattenedItem[this.flattenedKey];
         }
 
         return flattenedItem;

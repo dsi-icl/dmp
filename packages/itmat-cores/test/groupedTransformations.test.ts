@@ -9,6 +9,30 @@ const leaveOne = (isDescend: boolean) => ({
     params: { scoreFormula: { type: 'VARIABLE', value: 'score' }, isDescend }
 });
 
+test.each([[true, true], [true, false], [false, true], [false, false]])(
+    'flattens properties without mutating rows (keepFlattened=%s, keepFlattenedKey=%s)',
+    (keepFlattened, keepFlattenedKey) => {
+        const properties = Object.freeze({ visit: 'A', value: 2, properties: 'nested' });
+        const row = Object.freeze({ value: 1, properties, fieldId: 'field' });
+        const params = { flattenedKey: 'properties', keepFlattened, keepFlattenedKey };
+        const [result] = core.transformationCompose([row], [{ operationName: 'FLATTEN', params }]);
+        expect(result).toStrictEqual({
+            value: keepFlattened ? 1 : 2,
+            ...(keepFlattenedKey ? { properties: keepFlattened ? properties : 'nested' } : {}),
+            fieldId: 'field',
+            visit: 'A'
+        });
+        expect(Object.keys(result)).toEqual(keepFlattenedKey ? ['value', 'properties', 'fieldId', 'visit'] : ['value', 'fieldId', 'visit']);
+    }
+);
+
+test('flattens grouped arrays and leaves missing, scalar and null columns untouched', () => {
+    const rows = [{ source: ['a', 'b'] }, { source: null }, { source: 'text' }, {}];
+    const params = { flattenedKey: 'source', keepFlattened: true, keepFlattenedKey: false };
+    const result = core.transformationCompose(rows, [group([]), { operationName: 'FLATTEN', params }]);
+    expect(result).toStrictEqual([[{ 0: 'a', 1: 'b' }, ...rows.slice(1)]]);
+});
+
 test('selects a row from a group too large to pass as function arguments', () => {
     const rows = Array.from({ length: 200000 }, (_, score) => ({ score }));
     const result = core.transformationCompose(rows, [group([]), leaveOne(true)]);
