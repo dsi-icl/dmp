@@ -59,8 +59,8 @@ type UploadField = Pick<IField, 'fieldId' | 'dataType' | 'verifier'> & {
 let availableSlots = MAX_FIELD_QUERIES;
 const waiting: Array<() => void> = [];
 
-// Share the limit across normal, cold and latest reads in this process.
-async function runFieldQuery(query: () => Promise<IData[]>) {
+// Share the limit across field and file metadata batches in this process.
+async function runQuery(query: () => Promise<void>) {
     if (availableSlots > 0) {
         availableSlots--;
     } else {
@@ -72,6 +72,22 @@ async function runFieldQuery(query: () => Promise<IData[]>) {
         const next = waiting.shift();
         if (next) next();
         else availableSlots++;
+    }
+}
+
+async function runQueryBatches(count: number, query: (index: number) => Promise<void>) {
+    let nextBatch = 0;
+    const worker = async () => {
+        while (nextBatch < count) {
+            const index = nextBatch++;
+            await runQuery(async () => query(index));
+        }
+    };
+    try {
+        await Promise.all(Array.from({ length: Math.min(MAX_FIELD_QUERIES, count) }, worker));
+    } finally {
+        // On failure, let in-flight reads finish without picking up more batches.
+        nextBatch = count;
     }
 }
 
@@ -1021,12 +1037,13 @@ export class DataCore {
                 return [];
             }
             const fileDataRecords = await this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields, mode: 'fileReferences' });
-            const batchSize = 10000; // Define a suitable batch size
-            const promises: Promise<Partial<IFile>[]>[] = [];
-
-            for (let i = 0; i < fileDataRecords.length; i += batchSize) {
+            const batchSize = 10000;
+            const batches: Partial<IFile>[][] = [];
+            await runQueryBatches(Math.ceil(fileDataRecords.length / batchSize), async index => {
+                const i = index * batchSize;
                 const batchIds = fileDataRecords.slice(i, i + batchSize).map(el => String(el.value));
-                const promise = this.db.collections.files_collection.find({ id: { $in: batchIds } }, { allowDiskUse: true })
+                // Ask for one more than the maximum number of unique IDs so MongoDB can exhaust the cursor in the first reply.
+                batches[index] = await this.db.collections.files_collection.find({ id: { $in: batchIds } }, { allowDiskUse: true, batchSize: batchIds.length + 1 })
                     .project({
                         '_id': 0,
                         'fileType': 0,
@@ -1035,10 +1052,8 @@ export class DataCore {
                         'life.deletedTime': 0,
                         'life.deletedUser': 0
                     }).toArray();
-                promises.push(promise);
-            }
-
-            const files = (await Promise.all(promises)).flat(); // Flatten the array of arrays
+            });
+            const files = batches.length === 1 ? batches[0] : batches.flat();
             if (!readable) return files;
 
             const uploaderIds = new Set<string>();
@@ -1179,45 +1194,36 @@ export class DataCore {
         }
 
         const byField = new Map<string, IData[]>();
-        let nextBatch = 0;
-        const worker = async () => {
-            while (nextBatch < batches.length) {
-                const { ids, groupBy } = batches[nextBatch++];
-                const multiRow = available[ids[0]].properties?.length;
-                const rows = await runFieldQuery(async () => collection.aggregate<IData>([
-                    { $match: { ...match, fieldId: ids.length === 1 ? ids[0] : { $in: ids } } },
-                    { $sort: { 'life.createdTime': -1 } },
-                    // A single scalar field has only one group. Stop at its newest permitted row, even if deleted.
-                    ...(!multiRow && ids.length === 1 ? [{ $limit: 1 }] : []),
-                    ...(multiRow && mode !== 'fileReferences' ? [{ $project: trimMetadata }] : []),
-                    { $group: {
-                        _id: groupBy,
-                        latestDocument: { $first: document }
-                    } },
-                    { $replaceRoot: { newRoot: '$latestDocument' } },
-                    // A deleted latest row must not expose an older version.
-                    ...(latest ? [] : [{ $match: { 'life.deletedTime': null } }]),
-                    { $project: { _id: 0, id: 0, life: 0, metadata: 0, ...(latest ? { dataVersion: 0 } : {}) } }
-                ], { allowDiskUse: true }).toArray());
+        await runQueryBatches(batches.length, async index => {
+            const { ids, groupBy } = batches[index];
+            const multiRow = available[ids[0]].properties?.length;
+            const rows = await collection.aggregate<IData>([
+                { $match: { ...match, fieldId: ids.length === 1 ? ids[0] : { $in: ids } } },
+                { $sort: { 'life.createdTime': -1 } },
+                // A single scalar field has only one group. Stop at its newest permitted row, even if deleted.
+                ...(!multiRow && ids.length === 1 ? [{ $limit: 1 }] : []),
+                ...(multiRow && mode !== 'fileReferences' ? [{ $project: trimMetadata }] : []),
+                { $group: {
+                    _id: groupBy,
+                    latestDocument: { $first: document }
+                } },
+                { $replaceRoot: { newRoot: '$latestDocument' } },
+                // A deleted latest row must not expose an older version.
+                ...(latest ? [] : [{ $match: { 'life.deletedTime': null } }]),
+                { $project: { _id: 0, id: 0, life: 0, metadata: 0, ...(latest ? { dataVersion: 0 } : {}) } }
+            ], { allowDiskUse: true }).toArray();
 
-                // A single-field batch is already grouped, even when it has many visits.
-                if (ids.length === 1) {
-                    byField.set(ids[0], rows);
-                    continue;
-                }
-                for (const row of rows) {
-                    const list = byField.get(row.fieldId) ?? [];
-                    list.push(row);
-                    byField.set(row.fieldId, list);
-                }
+            // A single-field batch is already grouped, even when it has many visits.
+            if (ids.length === 1) {
+                byField.set(ids[0], rows);
+                return;
             }
-        };
-        try {
-            await Promise.all(Array.from({ length: Math.min(MAX_FIELD_QUERIES, batches.length) }, worker));
-        } finally {
-            // On failure, let in-flight reads finish without picking up more batches.
-            nextBatch = batches.length;
-        }
+            for (const row of rows) {
+                const list = byField.get(row.fieldId) ?? [];
+                list.push(row);
+                byField.set(row.fieldId, list);
+            }
+        });
         if (ids.length === 1) return byField.get(ids[0]) ?? [];
         // Allocate once in request order, counting repeated selections separately.
         const count = ids.reduce((total, id) => total + (byField.get(id)?.length ?? 0), 0);
