@@ -1334,8 +1334,7 @@ export class DataCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        const roles = await this.permissionCore.getRolesOfUser(requester, requester.id, studyId);
-        if (roles.length === 0) {
+        if (!await this.permissionCore.hasStudyRole(requester, studyId)) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
                 enumCoreErrors.NO_PERMISSION_ERROR
@@ -1391,8 +1390,7 @@ export class DataCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        const roles = await this.permissionCore.getRolesOfUser(requester, requester.id, studyId);
-        if (roles.length === 0) {
+        if (!await this.permissionCore.hasStudyRole(requester, studyId)) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
                 enumCoreErrors.NO_PERMISSION_ERROR

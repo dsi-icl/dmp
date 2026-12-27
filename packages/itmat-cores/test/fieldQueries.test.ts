@@ -210,6 +210,21 @@ test.each(['data', 'cold', 'latest'])('reads roles and study once for selected f
     expect(reads).toEqual([mode === 'data' ? 'data' : 'cold']);
 });
 
+test('checks only active membership for the requested user and study on every call', async () => {
+    const roles = client.db().collection('roles');
+    const user = { ...requester, id: 'file-user' };
+    const role = await roles.insertOne({ users: [user.id], studyId: 'study', life: { deletedTime: null } });
+    try {
+        expect(await core.permissionCore.hasStudyRole(user, 'study')).toBe(true);
+        expect(await core.permissionCore.hasStudyRole(user, 'other')).toBe(false);
+        expect(await core.permissionCore.hasStudyRole({ ...user, id: 'stranger' }, 'study')).toBe(false);
+        await roles.updateOne({ _id: role.insertedId }, { $set: { 'life.deletedTime': 1 } });
+        expect(await core.permissionCore.hasStudyRole(user, 'study')).toBe(false);
+    } finally {
+        await roles.deleteOne({ _id: role.insertedId });
+    }
+});
+
 test('a direct role-based read still checks the requester against the study', async () => {
     const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
     const other = { ...requester, id: 'other' };

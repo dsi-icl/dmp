@@ -13,14 +13,15 @@ function setup() {
     const insertOne = jest.fn();
     const store = new ObjectStore();
     const downloadFile = jest.spyOn(store, 'downloadFile');
-    const db = { collections: { files_collection: { findOne }, log_collection: { insertOne } } };
+    const findRole = jest.fn();
+    const db = { collections: { files_collection: { findOne }, roles_collection: { findOne: findRole }, log_collection: { insertOne } } };
     const controller = new FileDownloadController(db as unknown as DBType, store);
     const app = express();
     app.get('/file/:fileId', (req, res) => {
         req.user = { id: 'user', username: 'tester' } as IUserWithoutToken;
         controller.fileDownloadController(req, res);
     });
-    return { app, findOne, insertOne, downloadFile };
+    return { app, findOne, findRole, insertOne, downloadFile };
 }
 
 test.each([
@@ -38,6 +39,19 @@ test('returns the existing not-found response without requesting a stream', asyn
     findOne.mockResolvedValue(null);
     await request(app).get('/file/missing').expect(404, { error: 'File not found' });
     expect(downloadFile).not.toHaveBeenCalled();
+});
+
+test('looks up one role ID per study download and denies access after revocation', async () => {
+    const { app, findOne, findRole, downloadFile } = setup();
+    findOne.mockResolvedValue({ fileCategory: enumFileCategories.STUDY_DATA_FILE, studyId: 'study', fileName: 'data.csv', uri: 'data' });
+    findRole.mockResolvedValueOnce({ _id: 'role' }).mockResolvedValueOnce(null);
+    downloadFile.mockResolvedValue(Readable.from(['data']));
+    await request(app).get('/file/data').expect(200, 'data');
+    expect(findRole).toHaveBeenCalledWith(
+        { 'studyId': 'study', 'users': 'user', 'life.deletedTime': null }, { projection: { _id: 1 } }
+    );
+    await request(app).get('/file/data').expect(404, { error: 'You do not have the necessary permission.' });
+    expect(downloadFile).toHaveBeenCalledTimes(1);
 });
 
 test('streams the requested file as an attachment', async () => {

@@ -57,6 +57,14 @@ export class PermissionCore {
         }
     }
 
+    public async hasStudyRole(user: IUserWithoutToken, studyId: string): Promise<boolean> {
+        const role = await this.db.collections.roles_collection.findOne(
+            { 'studyId': studyId, 'users': user.id, 'life.deletedTime': null },
+            { projection: { _id: 1 } }
+        );
+        return role !== null;
+    }
+
     /**
      * Get the roles of a study.
      *
