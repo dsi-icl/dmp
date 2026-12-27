@@ -54,13 +54,14 @@ export const MyFile: FunctionComponent = () => {
 
                 formData.append('parentId', currentLocationPath[currentLocationPath.length - 1]);
                 formData.append('paths', JSON.stringify(tPaths));
+                formData.append('responseMode', 'created');
                 setIsUploading(true);
                 const response = await axios.post('/trpc/drive.createRecursiveDrives', formData, {
                     headers: {
                         'Content-Type': 'multipart/form-data'
                     }
                 });
-                if (response?.data?.result?.data?.length) {
+                if (Array.isArray(response?.data?.result?.data)) {
                     const queryKey = [['drive', 'getDrives'], { input: {}, type: 'query' }];
                     // log each query's key and data
                     const cache = queryClient.getQueryData(queryKey) ?? [];
@@ -72,7 +73,7 @@ export const MyFile: FunctionComponent = () => {
                     queryClient.setQueryData(queryKey, newQueryCache);
                     void queryClient.invalidateQueries(['drive', 'getDrives', { input: {} }]);
                     notification.success({
-                        message: 'Directory has been uploaded.',
+                        message: response.data.result.data.length ? 'Directory has been uploaded.' : 'All files already exist.',
                         description: '',
                         placement: 'topRight',
                         duration: 0
