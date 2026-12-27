@@ -298,6 +298,29 @@ if (global.hasMinio) {
             expect(newDrive.parent).toBe(adminDrive.id);
             expect(newDrive?.name).toBe('Test');
         });
+        test('directory uploads can return just new nodes without changing the default response', async () => {
+            const drives = db.collections.drives_collection;
+            const root = await drives.findOne({ managerId: userProfile.id, parent: null });
+            const paths = [['batch', 'a.txt'], ['batch', 'b.txt'], ['batch', 'empty']];
+            const upload = () => user.post('/trpc/drive.createRecursiveDrives')
+                .field('parentId', root.id)
+                .field('paths', JSON.stringify(paths))
+                .attach('files', Buffer.from('first'), 'a.txt')
+                .attach('files', Buffer.from('second'), 'b.txt');
+
+            const first = await upload().field('responseMode', 'created').expect(200);
+            const [folder, a, b, empty] = first.body.result.data;
+            expect(first.body.result.data.map(node => node.name)).toEqual(['batch', 'a.txt', 'b.txt', 'empty']);
+            expect([a, b, empty].every(node => node.parent === folder.id)).toBe(true);
+            expect(empty.type).toBe(enumDriveNodeTypes.FOLDER);
+            const duplicate = await upload().field('responseMode', 'created').expect(200);
+            expect(duplicate.body.result.data).toEqual([]);
+
+            const legacy = await upload().expect(200);
+            expect(legacy.body.result.data.map(node => node.id)).toEqual([folder.id, folder.id, folder.id, empty.id]);
+            expect(legacy.body.result.data[0].children).toEqual([a.id, b.id, empty.id]);
+            expect(await drives.countDocuments({ parent: folder.id })).toBe(3);
+        });
         test('Create a Drive File', async () => {
             const root = (await db.collections.drives_collection.find({ managerId: userProfile.id }).toArray())[0];
             const filePath = path.join(__dirname, '../filesForTests/I7N3G6G-MMM7N3G6G-20200704-20200721.txt');

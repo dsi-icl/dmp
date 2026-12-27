@@ -218,9 +218,9 @@ export class DriveCore {
      * @param parentId - The id of the parent node.
      * @param files - The files to upload.
      * @param paths - The paths of the files.
-     * @returns
+     * @param createdOnly - Return only new nodes, not every existing folder traversed for each file.
      */
-    public async createRecursiveDrives(requester: IUserWithoutToken | undefined, parentId: string, files: FileUpload[], paths: string[][]) {
+    public async createRecursiveDrives(requester: IUserWithoutToken | undefined, parentId: string, files: FileUpload[], paths: string[][], createdOnly = false) {
         if (!requester) {
             throw new CoreError(
                 enumCoreErrors.NOT_LOGGED_IN,
@@ -255,43 +255,26 @@ export class DriveCore {
 
         const createdDrives: IDrive[] = [];
         for (let i = 0; i < paths.length; i++) {
-            if (i < files.length) {
-                // upload files
-                let currentParent = parentId;
-                for (let j = 0; j < paths[i].length - 1; j++) {
-                    const existing = await this.db.collections.drives_collection.findOne({ 'parent': currentParent, 'name': paths[i][j], 'life.deletedTime': null });
-                    if (!existing) {
-                        const res = await this.createDriveFolder(requester, paths[i][j], currentParent, false, undefined);
-                        currentParent = res.id;
-                        createdDrives.push(res);
-                    } else {
-                        currentParent = existing.id;
-                        createdDrives.push(existing);
-                    }
+            let currentParent = parentId;
+            // Paths after the last file describe empty folders.
+            const folderCount = paths[i].length - (i < files.length ? 1 : 0);
+            for (let j = 0; j < folderCount; j++) {
+                const filter = { 'parent': currentParent, 'name': paths[i][j], 'life.deletedTime': null };
+                const existing = await this.db.collections.drives_collection.findOne(filter, createdOnly ? { projection: { _id: 0, id: 1 } } : {});
+                const folder = existing ?? await this.createDriveFolder(requester, paths[i][j], currentParent, false);
+                currentParent = folder.id;
+                if (!existing || !createdOnly) createdDrives.push(folder);
+            }
+            if (i >= files.length) continue;
+
+            const existing = await this.db.collections.drives_collection.findOne({ 'parent': currentParent, 'name': files[i].filename, 'life.deletedTime': null }, { projection: { _id: 1 } });
+            if (!existing) {
+                let fileType = enumFileTypes.UNKNOWN;
+                if (Object.keys(enumFileTypes).includes((files[i]?.filename?.split('.').pop() || '').toUpperCase())) {
+                    fileType = enumFileTypes[(files[i].filename.split('.').pop() || '').toUpperCase() as keyof typeof enumFileTypes];
                 }
-                const existing = await this.db.collections.drives_collection.findOne({ 'parent': currentParent, 'name': files[i].filename, 'life.deletedTime': null }, { projection: { _id: 1 } });
-                if (!existing) {
-                    let fileType = enumFileTypes.UNKNOWN;
-                    if (Object.keys(enumFileTypes).includes((files[i]?.filename?.split('.').pop() || '').toUpperCase())) {
-                        fileType = enumFileTypes[(files[i].filename.split('.').pop() || '').toUpperCase() as keyof typeof enumFileTypes];
-                    }
-                    const res = await this.createDriveFile(requester, currentParent, undefined, fileType, files[i]);
-                    createdDrives.push(res);
-                }
-            } else {
-                // upload empty folders
-                let currentParent = parentId;
-                for (let j = 0; j < paths[i].length; j++) {
-                    const existing = await this.db.collections.drives_collection.findOne({ 'parent': currentParent, 'name': paths[i][j], 'life.deletedTime': null });
-                    if (!existing) {
-                        const res = await this.createDriveFolder(requester, paths[i][j], currentParent, false, undefined);
-                        currentParent = res.id;
-                        createdDrives.push(res);
-                    } else {
-                        currentParent = existing.id;
-                        createdDrives.push(existing);
-                    }
-                }
+                const res = await this.createDriveFile(requester, currentParent, undefined, fileType, files[i]);
+                createdDrives.push(res);
             }
         }
         return createdDrives;

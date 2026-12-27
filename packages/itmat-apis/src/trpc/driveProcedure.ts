@@ -63,9 +63,11 @@ export class DriveRouter {
                 files: z.object({
                     files: z.array(FileUploadSchema)
                 }),
+                responseMode: z.literal('created').optional(),
                 paths: z.union([z.array(z.array(z.string())), z.string()])
             })).mutation(async (opts) => {
-                return await this.driveCore.createRecursiveDrives(opts.ctx.user, opts.input.parentId, opts.input.files.files, typeof opts.input.paths === 'string' ? JSON.parse(opts.input.paths) : opts.input.paths);
+                const paths = typeof opts.input.paths === 'string' ? JSON.parse(opts.input.paths) : opts.input.paths;
+                return await this.driveCore.createRecursiveDrives(opts.ctx.user, opts.input.parentId, opts.input.files.files, paths, opts.input.responseMode === 'created');
             }),
             /**
              * Get the drive nodes of a user, including own drives and shared drives.
