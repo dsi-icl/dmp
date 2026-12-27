@@ -11,6 +11,9 @@ import { LogThrottler } from '@itmat-broker/itmat-commons';
 import type * as mongodb from 'mongodb';
 import { db } from '../database/database';
 
+type MonitoredInstance = Pick<IInstance, 'id' | 'name' | 'project'>;
+const monitorProjection = { _id: 0, id: 1, name: 1, project: 1 };
+
 export class LXDMonitorHandler extends APIHandler {
     private static instance: LXDMonitorHandler;
     private readonly instanceCollection: mongodb.Collection<IInstance>;
@@ -51,11 +54,12 @@ export class LXDMonitorHandler extends APIHandler {
 
     private async updateInstanceState(userId: string) {
         // Get all instances for this user, filter the status of DELETED instances
-        const instances = await this.instanceCollection.find({
+        const instances = await this.instanceCollection.find<MonitoredInstance>({
             userId: userId,
             status: { $ne: enumInstanceStatus.DELETED }
-        }).toArray();
+        }, { projection: monitorProjection }).toArray();
 
+        const hostIps = new Map<string, string>();
         for (const instance of instances) {
             try {
                 const project = instance.project || 'default';
@@ -66,12 +70,9 @@ export class LXDMonitorHandler extends APIHandler {
                     continue;
                 }
 
-                const hostIp = await this.getInstanceHostIpWithErrorHandling(instanceLocation, instance);
-
-                // If getInstanceHostIp failed, skip this instance
-                if (hostIp === null) {
-                    continue;
-                }
+                const hostIp = hostIps.get(instanceLocation) ?? await this.getInstanceHostIpWithErrorHandling(instanceLocation, instance);
+                if (hostIp === null) continue;
+                hostIps.set(instanceLocation, hostIp);
 
                 const response = await this.getInstanceStateWithErrorHandling(instance, project);
 
@@ -119,7 +120,7 @@ export class LXDMonitorHandler extends APIHandler {
     }
 
 
-    private async getInstanceLocationWithErrorHandling(instance: IInstance): Promise<string | null> {
+    private async getInstanceLocationWithErrorHandling(instance: MonitoredInstance): Promise<string | null> {
         try {
             return await this.lxdManager.getInstanceLocation(instance.name, instance.project || 'default');
         } catch (error) {
@@ -156,7 +157,7 @@ export class LXDMonitorHandler extends APIHandler {
         }
     }
 
-    private async getInstanceHostIpWithErrorHandling(instanceLocation: string, instance: IInstance): Promise<string | null> {
+    private async getInstanceHostIpWithErrorHandling(instanceLocation: string, instance: MonitoredInstance): Promise<string | null> {
         try {
             return await this.lxdManager.getInstanceHostIp(instanceLocation);
         } catch (error) {
@@ -169,7 +170,7 @@ export class LXDMonitorHandler extends APIHandler {
         }
     }
 
-    private async getInstanceStateWithErrorHandling(instance: IInstance, project: string) {
+    private async getInstanceStateWithErrorHandling(instance: MonitoredInstance, project: string) {
         try {
             return await this.lxdManager.getInstanceState(instance.name, project);
         } catch (error) {
@@ -248,9 +249,9 @@ export class LXDMonitorHandler extends APIHandler {
     private async synchronizeDeletedInstances(userId: string): Promise<IJobActionReturn> {
         try {
             // Get all instances for this user, including ones marked as DELETED
-            const instances = await this.instanceCollection.find({
+            const instances = await this.instanceCollection.find<MonitoredInstance & Pick<IInstance, 'status'>>({
                 userId: userId
-            }).toArray();
+            }, { projection: { ...monitorProjection, status: 1 } }).toArray();
 
             let syncCount = 0;
 
