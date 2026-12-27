@@ -1,5 +1,6 @@
 /** @jest-environment node */
 import { v2 as webdav } from 'webdav-server';
+import request from 'supertest';
 import type { FileUpload, IUserWithoutToken } from '@itmat-broker/itmat-types';
 import { EventEmitter, once } from 'node:events';
 import type { Writable } from 'node:stream';
@@ -32,6 +33,67 @@ function setup() {
     const fs = new DMPFileSystem(...[db, {}, drive, {}, {}] as unknown as ConstructorParameters<typeof DMPFileSystem>);
     return { fs, drive, find, shared, mine };
 }
+
+async function propfind(fs: DMPFileSystem) {
+    const users = new webdav.SimpleUserManager();
+    users.getDefaultUser = done => done({ ...user, uid: user.id });
+    const server = new webdav.WebDAVServer({ httpAuthentication: new webdav.HTTPBasicAuthentication(users) });
+    // The local webdav.d.ts describes only the DMP overrides of FileSystem.
+    await server.setFileSystemAsync('/DMP', fs as unknown as Parameters<typeof server.setFileSystemAsync>[1]);
+    const client = request((req, res) => server.executeRequest(req, res));
+    return (dir: string) => client.propfind('/DMP/' + dir).set('Depth', '1').expect(207);
+}
+
+test('reuses visible paths for PROPFIND properties and refreshes the next listing', async () => {
+    const { fs, drive, mine, find } = setup();
+    const list = await propfind(fs);
+    const first = await list('My%20Drive');
+    expect(first.text).toContain('From');
+    expect(first.text).toContain('To');
+    expect(first.text).not.toContain('same.csv');
+    expect(drive.getDrivePaths).toHaveBeenCalledTimes(2);
+
+    mine.splice(1);
+    const next = await list('My%20Drive');
+    expect(next.text).not.toContain('From');
+    expect(drive.getDrivePaths).toHaveBeenCalledTimes(4);
+
+    const shared = await list('Shared/Alice%20Smith');
+    expect(shared.text).toContain('Public');
+    expect(drive.getDrivePaths).toHaveBeenCalledTimes(6);
+    expect(find).toHaveBeenCalledTimes(2);
+});
+
+test('does not reuse PROPFIND results for another request, unlisted paths or writes', async () => {
+    const { fs, mine } = setup();
+    const http = (method: string) => Object.assign(Object.create(webdav.HTTPRequestContext.prototype), context, { request: { method } });
+    const propfind = http('PROPFIND');
+    const put = http('PUT');
+    const exists = jest.fn();
+    const folder = path('/My Drive/From');
+    await fs._fastExistCheck(propfind, folder, exists);
+    await fs._fastExistCheck(put, folder, exists);
+    await fs._readDir(folder, { context: propfind }, jest.fn());
+    mine.splice(1);
+    await fs._fastExistCheck(propfind, path('/My Drive/From/same.csv'), exists);
+    await fs._fastExistCheck(propfind, path('/My Drive/From/missing.csv'), exists);
+    await fs._fastExistCheck(http('PROPFIND'), folder, exists);
+    await fs._fastExistCheck(put, folder, exists);
+    expect(exists.mock.calls).toEqual([[true], [true], [true], [false], [false], [false]]);
+});
+
+test('checks study membership and fetches permitted filenames independently for PROPFIND', async () => {
+    const getStudyPaths = jest.fn(async () => [{ id: 'trial', name: 'Trial' }]);
+    const getStudyFileNames = jest.fn(async () => ['one.csv', 'two.csv']);
+    const fs = new DMPFileSystem(...[{}, {}, {}, { getStudyPaths }, { getStudyFileNames }] as unknown as ConstructorParameters<typeof DMPFileSystem>);
+    const list = await propfind(fs);
+    const result = await list('Study/Trial');
+    expect(result.text).toContain('one.csv');
+    expect(result.text).toContain('two.csv');
+    expect(getStudyPaths).toHaveBeenCalledTimes(2);
+    expect(getStudyFileNames).toHaveBeenCalledTimes(1);
+    expect(getStudyFileNames).toHaveBeenCalledWith(expect.objectContaining(user), 'trial');
+});
 
 test('resolves names once per drive, preserves child order and matches complete path segments', async () => {
     const { fs, mine } = setup();
