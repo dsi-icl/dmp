@@ -162,6 +162,7 @@ test('filters file fields after resolving the latest definition, including type 
         { ...field, fieldId: ids[2], life: { createdTime: 2 } }
     ]);
     expect(await core.getStudyFiles(requester, 'study', ids, 'history')).toEqual([]);
+    expect(await core.getStudyFiles(requester, 'study', undefined, 'history')).toEqual([]);
     expect(fileFields).toEqual([]);
     expect(reads).not.toContain('data');
     expect((await core.getStudyFields(requester, 'study', 'history', ids)).map(f => f.fieldId)).toEqual([ids[0]]);

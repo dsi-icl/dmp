@@ -19,6 +19,7 @@ const metadataReads: string[] = [];
 const metadataProjections: unknown[] = [];
 const fieldQueries: unknown[] = [];
 const fieldLimits: unknown[] = [];
+const fieldProjections: unknown[] = [];
 const fieldResults: unknown[] = [];
 const dataPipelines: Record<string, unknown>[][] = [];
 
@@ -80,6 +81,7 @@ beforeAll(async () => {
         }
         if (command['aggregate'] === 'fields') {
             fieldQueries.push(command['pipeline'][0].$match);
+            fieldProjections.push(command['pipeline'][1].$project);
             fieldLimits.push(command['pipeline'][2].$limit);
         }
     });
@@ -101,6 +103,7 @@ beforeEach(() => {
     metadataProjections.length = 0;
     fieldQueries.length = 0;
     fieldLimits.length = 0;
+    fieldProjections.length = 0;
     fieldResults.length = 0;
     dataPipelines.length = 0;
 });
@@ -142,6 +145,7 @@ test('limits dictionary reads to the requested IDs without granting access to hi
     expect(fields.map(field => field.fieldId).sort()).toEqual(['visible0', 'visible1']);
     const rows = await core.getDataLatest(requester, 'study', ids);
     expect(rows.map(row => row.fieldId)).toEqual(['visible1', 'visible0']);
+    expect(fieldProjections).toEqual([undefined, undefined]);
     expect(fieldQueries).toHaveLength(2);
     for (const match of fieldQueries) {
         expect(match).toMatchObject({ $and: expect.arrayContaining([{ fieldId: { $in: ids } }]) });
@@ -270,11 +274,15 @@ test('a direct role-based read still checks the requester against the study', as
     expect(reads).toEqual([]);
 });
 
-test('reads the dictionary only once when all fields are requested', async () => {
+test('trims definitions before sorting only for unbounded query reads', async () => {
     await core.getStudyData(requester, 'study');
     expect(fieldResults).toHaveLength(104);
     expect(fieldResults).toContainEqual({ fieldId: 'visibleByVisit', properties: [{ name: 'visit' }] });
     expect(fieldQueries).toHaveLength(1);
+    expect(fieldProjections).toEqual([{ _id: 0, fieldId: 1, dataType: 1, properties: 1, life: 1 }]);
+    const fields = await core.getStudyFields(requester, 'study');
+    expect(fields[0]).toMatchObject({ studyId: 'study', dataVersion: 'v1' });
+    expect(fieldProjections[1]).toBeUndefined();
 });
 
 test('skips dictionary and data reads for an empty selection', async () => {
