@@ -71,3 +71,23 @@ test('keeps combination order, shared columns and empty products when expanding 
         { id: 'a', x: 2, y: 3 }, { id: 'a', x: 2, y: 4 }
     ], []]);
 });
+
+test('expands three columns in order without reusing output rows or flattening nested values', () => {
+    const row = { id: 'a', x: [0, 1], y: [[2], [3]], z: [false, true] };
+    const expand = { operationName: 'DECONCAT', params: { deconcatKeys: ['x', 'y', 'z'] } };
+    const result = core.transformationCompose([row, { x: [1], y: [2] }, { ...row, z: [] }], [expand]);
+    const expected = row.x.flatMap(x => row.y.flatMap(y => row.z.map(z => ({ id: 'a', x, y, z }))));
+    expect(result).toStrictEqual([expected, [], []]);
+});
+
+test('keeps the empty selection and skips sparse entries, not explicit undefined values', () => {
+    const x = new Array<number | undefined>(3);
+    x[1] = undefined;
+    x[2] = 2;
+    const row = { id: 'a', x };
+    const expand = (deconcatKeys: string[]) => ({ operationName: 'DECONCAT', params: { deconcatKeys } });
+    expect(core.transformationCompose([row], [expand([])])).toStrictEqual([[row]]);
+    expect(core.transformationCompose([row], [expand(['x'])])).toStrictEqual([
+        [{ id: 'a', x: undefined }, { id: 'a', x: 2 }]
+    ]);
+});

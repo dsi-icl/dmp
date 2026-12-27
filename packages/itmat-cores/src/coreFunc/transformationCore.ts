@@ -268,14 +268,6 @@ class tDeconcat extends DataTransformation {
         this.utilsCore = utilsCore;
     }
 
-    private cartesianProduct(arr: unknown[][]): unknown[][] {
-        return arr.reduce((a: unknown[][], b: unknown[]): unknown[][] => {
-            return a.flatMap((x: unknown[]): unknown[][] =>
-                b.map((y: unknown): unknown[] => x.concat([y]))
-            );
-        }, [[]]);
-    }
-
     transform(data: IDataTransformationClipArray): IDataTransformationClipArray[] {
         const results: IDataTransformationClipArray[] = [];
         const selected = new Set(this.deconcatKeys);
@@ -286,12 +278,34 @@ class tDeconcat extends DataTransformation {
             const arrays = this.deconcatKeys.map(key => item[key] as unknown[] || []);
 
             if (this.matchMode === 'combinations') {
-                const product = this.cartesianProduct(arrays);
-
-                product.forEach(combination => {
-                    const newObj = this.createDeconcatObject(item, sharedKeys, combination);
-                    subResults.push(newObj);
-                });
+                for (const choices of arrays) {
+                    if (!Array.isArray(choices)) throw new TypeError('Combination columns must be arrays.');
+                    if (choices.length === 0) {
+                        results.push([]);
+                        return;
+                    }
+                }
+                // Walk one combination at a time, varying the last column fastest.
+                const values: unknown[] = [];
+                const indices = arrays.map(() => 0);
+                let column = 0;
+                while (column >= 0) {
+                    if (column === arrays.length) {
+                        subResults.push(this.createDeconcatObject(item, sharedKeys, values));
+                        column--;
+                        continue;
+                    }
+                    const choices = arrays[column];
+                    if (indices[column] >= choices.length) {
+                        indices[column] = 0;
+                        column--;
+                    } else {
+                        const index = indices[column]++;
+                        if (!(index in choices)) continue;
+                        values[column] = choices[index];
+                        column++;
+                    }
+                }
             } else if (this.matchMode === 'sequential') {
                 const maxLength = arrays.reduce((max, values) => Math.max(max, values.length || 0), 0);
 
