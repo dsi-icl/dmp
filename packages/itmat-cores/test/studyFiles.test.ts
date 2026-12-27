@@ -17,6 +17,7 @@ const requester = { id: 'reader' } as IUserWithoutToken;
 const reads: string[] = [];
 const fileReferences: unknown[] = [];
 const fileFields: unknown[] = [];
+const fileProjections: unknown[] = [];
 const uploaderQueries: { filter: unknown; projection: unknown }[] = [];
 
 beforeAll(async () => {
@@ -60,6 +61,7 @@ beforeAll(async () => {
 
     client.on('commandStarted', ({ commandName, command }) => {
         if (commandName === 'find' || commandName === 'aggregate') reads.push(command[commandName]);
+        if (command['find'] === 'files') fileProjections.push(command['projection']);
         if (command['find'] === 'users') uploaderQueries.push({ filter: command['filter'], projection: command['projection'] });
     });
     client.on('commandSucceeded', ({ commandName, reply }) => {
@@ -74,6 +76,7 @@ beforeEach(() => {
     reads.length = 0;
     fileReferences.length = 0;
     fileFields.length = 0;
+    fileProjections.length = 0;
     uploaderQueries.length = 0;
 });
 
@@ -92,6 +95,23 @@ test('reads metadata once and looks up only the visible file uploader', async ()
         filter: { id: { $in: ['owner'] } },
         projection: { _id: 0, id: 1, firstname: 1, lastname: 1 }
     }]);
+});
+
+test('reads only visible names for a listing and keeps full metadata for standard requests', async () => {
+    const files = client.db().collection('files');
+    expect(await core.getStudyFileNames(requester, 'study')).toEqual(['']);
+    await files.updateOne({ id: 'visible-null' }, { $set: { fileName: 'data.csv', metadata: { visit: 1 } } });
+    try {
+        expect(await core.getStudyFileNames(requester, 'study')).toEqual(['data.csv']);
+        await expect(core.getStudyFileNames({ ...requester, id: 'other' }, 'study')).rejects.toThrow();
+        expect(fileProjections).toEqual([{ _id: 0, fileName: 1 }, { _id: 0, fileName: 1 }]);
+        expect(reads).not.toContain('users');
+        expect(await core.getStudyFiles(requester, 'study')).toMatchObject([
+            { id: 'visible-null', fileName: 'data.csv', metadata: { visit: 1 } }
+        ]);
+    } finally {
+        await files.updateOne({ id: 'visible-null' }, { $unset: { fileName: '', metadata: '' } });
+    }
 });
 
 test('bounds concurrent file reads across lists and preserves batch order', async () => {
