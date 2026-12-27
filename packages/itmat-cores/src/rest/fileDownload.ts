@@ -109,8 +109,7 @@ export class FileDownloadController {
 
                 // check target field exists
                 if (file.studyId) {
-                    const roles = await this._permissionCore.getRolesOfUser(associatedUser, associatedUser.id, file.studyId);
-                    if (!roles.length) {
+                    if (!await this._permissionCore.hasStudyRole(associatedUser, file.studyId)) {
                         res.status(404).json({ error: 'You do not have the necessary permission.' });
                         await this._db.collections.log_collection.insertOne({
                             ...log,

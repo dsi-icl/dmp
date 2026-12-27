@@ -82,8 +82,7 @@ async function stageFile(req, stream: Readable) {
 async function storeStudyFile(req, openStream: () => Readable) {
     const studyId = req.body.studyId;
     if (!req.user || typeof studyId !== 'string' || !studyId) throw new Error(enumCoreErrors.NO_PERMISSION_ERROR);
-    const roles = await permissionCore.getRolesOfUser(req.user, req.user.id, studyId);
-    if (!roles.length) throw new Error(enumCoreErrors.NO_PERMISSION_ERROR);
+    if (!await permissionCore.hasStudyRole(req.user, studyId)) throw new Error(enumCoreErrors.NO_PERMISSION_ERROR);
     const config = await db.collections.configs_collection.findOne({ type: enumConfigType.STUDYCONFIG, key: studyId });
     const limit = (config?.properties as IStudyConfig)?.defaultMaximumFileSize ?? defaultSettings.studyConfig.defaultMaximumFileSize;
     const uri = uuid();
