@@ -1152,6 +1152,12 @@ export class DataCore {
 
     private async queryFieldBatches(collection: Collection<IData>, match: Filter<IData>, fields: QueryField[], selectedIds: string[] | undefined, mode: FieldQueryMode) {
         const latest = mode === 'latest';
+        // Multi-row fields can retain one document per participant/visit in $group.
+        // Keep the deletion marker until the newest row has been chosen.
+        const trimMetadata = {
+            _id: 0, id: 0, metadata: 0,
+            ...(latest ? { life: 0, dataVersion: 0 } : { 'life.createdTime': 0, 'life.createdUser': 0, 'life.deletedUser': 0 })
+        };
         const document = mode === 'fileReferences'
             ? { fieldId: '$fieldId', value: '$value', life: { deletedTime: '$life.deletedTime' } }
             : '$$ROOT';
@@ -1179,9 +1185,11 @@ export class DataCore {
         const worker = async () => {
             while (nextBatch < batches.length) {
                 const { ids, groupBy } = batches[nextBatch++];
+                const multiRow = available[ids[0]].properties?.length;
                 const rows = await runFieldQuery(async () => collection.aggregate<IData>([
                     { $match: { ...match, fieldId: ids.length === 1 ? ids[0] : { $in: ids } } },
                     { $sort: { 'life.createdTime': -1 } },
+                    ...(multiRow && mode !== 'fileReferences' ? [{ $project: trimMetadata }] : []),
                     { $group: {
                         _id: groupBy,
                         latestDocument: { $first: document }
