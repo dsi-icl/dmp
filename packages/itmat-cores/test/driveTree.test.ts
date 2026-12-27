@@ -2,7 +2,7 @@
 import { MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ObjectStore } from '@itmat-broker/itmat-commons';
-import { enumCoreErrors, enumDriveNodeTypes, enumUserTypes, IDrive, IUserWithoutToken } from '@itmat-broker/itmat-types';
+import { enumCoreErrors, enumDriveNodeTypes, enumUserTypes, FileUpload, IDrive, IFile, IUserWithoutToken } from '@itmat-broker/itmat-types';
 import { DriveCore } from '../src/coreFunc/driveCore';
 import { FileCore } from '../src/coreFunc/fileCore';
 import type { DBType } from '../src/database/database';
@@ -66,6 +66,30 @@ beforeEach(async () => {
 afterAll(async () => {
     await client?.close();
     await server?.stop();
+});
+
+test('creates folders and files without returning the parent child list', async () => {
+    const drives = client.db().collection('drives');
+    const sharedUsers = [{ iid: 'alice', ...permissions }];
+    await drives.insertOne({ ...node('base', ['root']), parent: null, path: ['base'], sharedUsers });
+    const upload = jest.spyOn(core.fileCore, 'uploadFile').mockResolvedValue({ id: 'upload', fileSize: 42 } as IFile);
+    const file = { filename: 'new.csv' } as FileUpload;
+    try {
+        const folder = await core.createDriveFolder(owner, 'new', null, false);
+        const [child] = await core.createRecursiveDrives(owner, folder.id, [file], [['new.csv']]);
+        expect(folder).toMatchObject({ path: ['base', folder.id], sharedUsers });
+        expect(child).toMatchObject({ path: ['base', folder.id, child.id], fileId: 'upload', sharedUsers });
+        expect(commands.filter(command => command === 'update:drives')).toHaveLength(2);
+        expect(commands).not.toContain('findAndModify:drives');
+        expect(await drives.findOne({ id: 'base' })).toMatchObject({ children: ['root', folder.id] });
+        expect(await drives.findOne({ id: folder.id })).toMatchObject({ children: [child.id] });
+        expect(await core.createRecursiveDrives(owner, folder.id, [file], [['new.csv']])).toEqual([]);
+        expect(upload).toHaveBeenCalledTimes(1);
+        await expect(core.createDriveFolder({ ...owner, id: 'alice' }, 'denied', folder.id, false))
+            .rejects.toMatchObject({ errorCode: enumCoreErrors.NO_PERMISSION_ERROR });
+    } finally {
+        upload.mockRestore();
+    }
 });
 
 test('lists a single owner across cursor batches even when the combined drive exceeds 16 MiB', async () => {
