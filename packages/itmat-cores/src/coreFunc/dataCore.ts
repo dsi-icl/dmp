@@ -175,7 +175,7 @@ export class DataCore {
         return this.studyFieldCursor(roles, studyId, availableDataVersions, selectedFields).toArray();
     }
 
-    private studyFieldCursor(roles: IRole[], studyId: string, availableDataVersions: Array<string | null>, selectedFields?: string[]) {
+    private studyFieldCursor(roles: IRole[], studyId: string, availableDataVersions: Array<string | null>, selectedFields?: string[], view: 'full' | 'query' = 'full') {
         const regularExpressions: string[] = [];
         for (const role of roles) {
             for (const permission of role.dataPermissions) {
@@ -195,7 +195,10 @@ export class DataCore {
                     { fieldId: { $in: [new RegExp('^.*$')] } }
                 ]
             }
-        }, { $sort: { 'life.createdTime': -1 } },
+        },
+        // Trim unbounded dictionary reads before sorting. Keep indexed lookups for explicit selections.
+        ...(view === 'query' && !selectedFields ? [{ $project: { _id: 0, fieldId: 1, dataType: 1, properties: 1, life: 1 } }] : []),
+        { $sort: { 'life.createdTime': -1 } },
         ...(selectedFields?.length === 1 ? [{ $limit: 1 }] : []),
         {
             $group: {
@@ -214,7 +217,7 @@ export class DataCore {
 
     private async readQueryFields(roles: IRole[], studyId: string, versions: Array<string | null>, selectedFields?: string[], mode: 'data' | 'files' = 'data') {
         if (selectedFields?.length === 0) return [];
-        const fields = this.studyFieldCursor(roles, studyId, versions, selectedFields);
+        const fields = this.studyFieldCursor(roles, studyId, versions, selectedFields, 'query');
         if (mode === 'files') fields.match({ dataType: enumDataTypes.FILE });
         return fields.project<QueryField>({ '_id': 0, 'fieldId': 1, 'properties.name': 1 }).toArray();
     }
