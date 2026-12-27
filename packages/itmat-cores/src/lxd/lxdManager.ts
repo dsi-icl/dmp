@@ -9,6 +9,19 @@ import { sanitizeUpdatePayload } from './lxd.util';
 import { IConfiguration } from '../utils/configManager';
 
 
+interface InstanceSummary {
+    name: string;
+    description: string;
+    status: string;
+    status_code: number;
+    profiles: string[];
+    type: string;
+    architecture: string;
+    created_at: string;
+    last_used_at: string;
+    config?: Record<string, string>;
+}
+
 export class LxdManager {
     private lxdInstance!: AxiosInstance;
     private lxdAgent!: https.Agent;
@@ -211,35 +224,26 @@ export class LxdManager {
         await this.ensureInitialized();
         try {
             const project = this.config.lxdProject || 'default';
-            const instanceUrls = await this.lxdInstance.get(`/1.0/instances?project=${project}`);
-            const instances = await Promise.allSettled(instanceUrls.data.metadata.map(async (instanceUrl: string) => await this.lxdInstance.get(instanceUrl)));
+            const response = await this.lxdInstance.get<{ metadata: InstanceSummary[] }>(
+                `/1.0/instances?project=${encodeURIComponent(project)}&recursion=1`
+            );
+            // Request instance objects in one call, but never forward the full config to the UI.
+            const sanitizedInstances = response.data.metadata.map(instance => ({
+                name: instance.name,
+                description: instance.description,
+                status: instance.status,
+                statusCode: instance.status_code,
+                profiles: instance.profiles,
+                type: instance.type,
+                architecture: instance.architecture,
+                creationDate: instance.created_at,
+                lastUsedDate: instance.last_used_at,
+                username: instance.config?.['user.username'] || 'N/A',
+                cpuLimit: instance.config?.['limits.cpu'] || 'N/A',
+                memoryLimit: instance.config?.['limits.memory'] || 'N/A'
+            }));
 
-            const sanitizedInstances = instances.map((instance) => {
-                if (instance.status === 'fulfilled') {
-                    const { metadata } = instance.value.data;
-                    return {
-                        name: metadata.name,
-                        description: metadata.description,
-                        status: metadata.status,
-                        statusCode: metadata.status_code,
-                        profiles: metadata.profiles,
-                        type: metadata.type,
-                        architecture: metadata.architecture,
-                        creationDate: metadata.created_at,
-                        lastUsedDate: metadata.last_used_at,
-                        username: metadata.config['user.username'] || 'N/A',
-                        cpuLimit: metadata.config['limits.cpu'] || 'N/A',
-                        memoryLimit: metadata.config['limits.memory'] || 'N/A'
-                    };
-                } else {
-                    Logger.error('Error fetching instance data: ' + instance.reason);
-                    return null;
-                }
-            }).filter(instance => instance !== null);
-
-            return {
-                data: sanitizedInstances
-            };
+            return { data: sanitizedInstances };
         } catch (error: unknown) {
             if (axios.isAxiosError(error)) {
                 Logger.error('getInstances axios error' + error.message);
