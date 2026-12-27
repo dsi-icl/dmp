@@ -2,9 +2,9 @@
 import { v2 as webdav } from 'webdav-server';
 import { PassThrough, Readable, Writable } from 'stream';
 import nodeFetch from 'node-fetch';
-import { IDrive, IUserWithoutToken, enumDriveNodeTypes, enumFileTypes } from '@itmat-broker/itmat-types';
+import { IUserWithoutToken, enumDriveNodeTypes, enumFileTypes } from '@itmat-broker/itmat-types';
 import { FileCore } from '../coreFunc/fileCore';
-import { DriveCore } from '../coreFunc/driveCore';
+import { DriveCore, DrivePath } from '../coreFunc/driveCore';
 import { DBType } from '../database/database';
 import { StudyCore } from '../coreFunc/studyCore';
 import { DataCore } from '../coreFunc/dataCore';
@@ -59,12 +59,12 @@ export class DMPFileSystem extends webdav.FileSystem {
     }
 
     private async ownDrives(user: IUserWithoutToken) {
-        const drives = await this.driveCore.getDrives(user, undefined, 'own');
+        const drives = await this.driveCore.getDrivePaths(user, 'own');
         return indexDrives(drives[user.id] ?? []);
     }
 
     private async sharedDrives(user: IUserWithoutToken, ownerName?: string) {
-        const drives = await this.driveCore.getDrives(user, undefined, 'shared');
+        const drives = await this.driveCore.getDrivePaths(user, 'shared');
         const ownerIds = Object.keys(drives);
         if (!ownerIds.length) return [];
         const users = await this.db.collections.users_collection.find({
@@ -476,11 +476,11 @@ function pathToArray(path: string) {
     return path.split('/').filter(Boolean);
 }
 
-function indexDrives(drives: IDrive[]) {
+function indexDrives(drives: DrivePath[]) {
     return new Map(drives.map(node => [node.id, node]));
 }
 
-function findDrive(nodes: Map<string, IDrive>, path: string[]) {
+function findDrive(nodes: Map<string, DrivePath>, path: string[]) {
     for (const node of nodes.values()) {
         if (node.path.length === path.length && node.path.every((id, i) => nodes.get(id)?.name === path[i])) {
             return node;
@@ -490,21 +490,21 @@ function findDrive(nodes: Map<string, IDrive>, path: string[]) {
 }
 
 // A shared item can have ancestors outside the visible drive. Omit them only for browsing.
-function* visiblePaths(nodes: Map<string, IDrive>) {
+function* visiblePaths(nodes: Map<string, DrivePath>) {
     for (const node of nodes.values()) {
         if (!node.path) continue;
         yield node.path.map(id => nodes.get(id)?.name).filter(name => name !== undefined);
     }
 }
 
-function hasPath(nodes: Map<string, IDrive>, path: string[]) {
+function hasPath(nodes: Map<string, DrivePath>, path: string[]) {
     for (const names of visiblePaths(nodes)) {
         if (path.every((part, i) => part === names[i])) return true;
     }
     return false;
 }
 
-function getDirectChildren(nodes: Map<string, IDrive>, path: string[]) {
+function getDirectChildren(nodes: Map<string, DrivePath>, path: string[]) {
     const children = new Set<string>();
     for (const names of visiblePaths(nodes)) {
         if (names.length > path.length && path.every((part, i) => part === names[i])) {
