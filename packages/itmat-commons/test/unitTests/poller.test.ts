@@ -87,6 +87,20 @@ describe('Job scheduling', () => {
         expect(updated?.claim).toBeUndefined();
     });
 
+    it('returns only the last attempt to the worker but appends to the complete history', async () => {
+        const history = Array.from({ length: 1000 }, (_, time) => ({ time, status: enumJobHistoryStatus.SUCCESS }));
+        await jobs.insertOne(job('monitor', { period: 60000, history, counter: history.length }));
+        const action = jest.fn(async () => ({ successful: true }));
+        await poller(action).checkForJobs();
+        expect(action).toHaveBeenCalledWith(expect.objectContaining({
+            id: 'monitor', history: [history[999]], counter: 1000
+        }));
+        const updated = await jobs.findOne({ id: 'monitor' });
+        expect(updated?.history.slice(0, -1)).toEqual(history);
+        expect(updated?.history.at(-1)?.status).toBe(enumJobHistoryStatus.SUCCESS);
+        expect(updated?.counter).toBe(1001);
+    });
+
     it('recovers an expired claim and ignores completion by the previous owner', async () => {
         await jobs.insertOne(job('once'));
         const replacement = poller(async () => ({ successful: true, result: 'new' }));
