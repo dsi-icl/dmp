@@ -35,10 +35,9 @@ async function listen(server: http.Server) {
     return (server.address() as AddressInfo).port;
 }
 
-async function portal(upstreamPort: number, userId?: string) {
-    const instanceCore = {
-        getInstanceById: async () => ({ userId: 'owner', lxdState: { hostIp: host }, hostMapPort: upstreamPort })
-    } as unknown as InstanceCore;
+async function portal(upstreamPort: number, userId?: string, instanceCore = {
+    getProxyInstance: async () => ({ userId: 'owner', lxdState: { hostIp: host }, hostMapPort: upstreamPort })
+} as unknown as InstanceCore) {
     return listen(http.createServer().on('upgrade', (req, socket: Socket, head) => {
         socket.on('error', () => socket.destroy());
         socket.resume();
@@ -85,6 +84,19 @@ test('limits Jupyter upgrades per client before authentication', async () => {
 test.each([404, 500])('preserves upstream HTTP %s before opening a WebSocket', async status => {
     const upstreamPort = await listen(http.createServer((_req, res) => res.writeHead(status).end()));
     expect(await handshakeStatus(await portal(upstreamPort, 'owner'))).toBe(status);
+});
+
+test('uses the verified instance for the container IP fallback on each upgrade', async () => {
+    const port = await listen(http.createServer((_req, res) => res.writeHead(404).end()));
+    const instance = { id: 'lab', userId: 'owner' };
+    const getProxyInstance = jest.fn().mockResolvedValueOnce(instance).mockResolvedValueOnce(null);
+    const getContainerIP = jest.fn().mockResolvedValue({ ip: host, port });
+    const gateway = await portal(port, 'owner', { getProxyInstance, getContainerIP } as unknown as InstanceCore);
+    expect(await handshakeStatus(gateway)).toBe(404);
+    expect(getProxyInstance).toHaveBeenCalledTimes(1);
+    expect(getContainerIP).toHaveBeenCalledWith(instance, 'owner');
+    expect(await handshakeStatus(gateway)).toBe(403);
+    expect(getContainerIP).toHaveBeenCalledTimes(1);
 });
 
 test.each([undefined, 'different-user'])('rejects non-owner %s before reaching the backend', async userId => {

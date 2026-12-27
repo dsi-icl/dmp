@@ -8,9 +8,8 @@ test('clearing an unknown instance ignores inherited names', () => {
 });
 
 test.each([jupyterProxyMiddleware, vncProxyMiddleware])('%p checks ownership even on cache hits', async middleware => {
-    const instanceCore = {
-        getInstanceById: async () => ({ userId: 'owner', lxdState: { hostIp: '127.0.0.1' }, hostMapPort: 8888 })
-    } as unknown as InstanceCore;
+    const getProxyInstance = jest.fn().mockResolvedValue({ userId: 'owner', lxdState: { hostIp: '127.0.0.1' }, hostMapPort: 8888 });
+    const instanceCore = { getProxyInstance } as unknown as InstanceCore;
     const res = { writeHead: jest.fn(), end: jest.fn() } as unknown as Response;
     const proxy = { on: jest.fn(), web: jest.fn(), close: jest.fn() };
     const create = jest.spyOn(httpProxy, 'createProxyServer').mockReturnValue(proxy as unknown as httpProxy);
@@ -19,8 +18,10 @@ test.each([jupyterProxyMiddleware, vncProxyMiddleware])('%p checks ownership eve
     );
     try {
         await request('owner');
+        expect(getProxyInstance).toHaveBeenCalledTimes(1);
         await request('owner');
         await request('other');
+        expect(getProxyInstance).toHaveBeenCalledTimes(3);
         expect(create).toHaveBeenCalledTimes(1);
         expect(proxy.web).toHaveBeenCalledTimes(2);
         expect(res.writeHead).toHaveBeenCalledWith(403, expect.anything());

@@ -8,6 +8,10 @@ import { JobCore} from './jobCore'; // Ensure you have the correct import path
 import { UserCore } from './userCore';
 import { cloudInitUserDataJupyterContainer, cloudInitUserDataMatlabContainer } from '../lxd/lxd.config';
 
+export type ProxyInstance = Pick<IInstance, 'id' | 'userId' | 'status' | 'hostMapPort'> & {
+    lxdState?: Pick<NonNullable<IInstance['lxdState']>, 'hostIp' | 'network'>;
+};
+
 export class InstanceCore {
     db: DBType;
     mailer: Mailer;
@@ -666,18 +670,22 @@ export class InstanceCore {
         return result;
     }
 
-    // get the ip of the instance by instanceId or update the state of the instance
+    public async getProxyInstance(instanceId: string) {
+        return this.db.collections.instance_collection.findOne<ProxyInstance>(
+            { id: instanceId },
+            { projection: { '_id': 0, 'id': 1, 'userId': 1, 'status': 1, 'hostMapPort': 1, 'lxdState.hostIp': 1, 'lxdState.network.eth0': 1 } }
+        );
+    }
 
     /**
      * Get or update the container IP (state) from the database or trigger monitor if not available.
      *
-     * @param instance_id - The ID of the instance.
+     * @param target - Instance ID or the routing record already read for this request.
      * @param user_id - The user ID (optional, for ownership validation).
      * @return string | null - The container IP, or null if not available.
      */
-    public async getContainerIP(instance_id: string, user_id?: string) {
-        // Retrieve the instance by the instance_id
-        const instance: IInstance = await this.getInstanceById(instance_id);
+    public async getContainerIP(target: string | ProxyInstance, user_id?: string) {
+        const instance = typeof target === 'string' ? await this.getInstanceById(target) : target;
 
         // Check instance ownership
         if (user_id && instance.userId !== user_id) {
@@ -687,7 +695,7 @@ export class InstanceCore {
 
         // If instance is not running, return null (no IP available)
         if (instance.status !== 'RUNNING') {
-            Logger.warn(`Instance ${instance_id} is not running, no IP available.`);
+            Logger.warn(`Instance ${instance.id} is not running, no IP available.`);
             return null;
         }
 
@@ -727,7 +735,7 @@ export class InstanceCore {
                 metadata
             );
 
-            Logger.warn(`Monitor job created for instance ${instance_id} to update state.`);
+            Logger.warn(`Monitor job created for instance ${instance.id} to update state.`);
         }
         // Return null IP for now, as the monitor job will update the instance state
         return null;

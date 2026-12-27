@@ -5,7 +5,7 @@ import http from 'node:http';
 import * as net from 'net'; // For WebSocket handling (net.Socket)
 import * as url from 'url'; // For handling target URLs
 import qs from 'qs';
-import {LxdManager, InstanceCore} from '@itmat-broker/itmat-cores';
+import {LxdManager, InstanceCore, type ProxyInstance} from '@itmat-broker/itmat-cores';
 import { Logger } from '@itmat-broker/itmat-commons';
 
 
@@ -134,13 +134,14 @@ export async function proxyJupyterUpgrade(req: http.IncomingMessage, socket: net
     if (!instanceId || req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket') {
         return rejectJupyterUpgrade(socket, 400);
     }
-    if (!await verifyInstanceAccess(instanceId, userId, instanceCore)) {
+    const instance = await getOwnedInstance(instanceId, userId, instanceCore);
+    if (!instance) {
         return rejectJupyterUpgrade(socket, 403);
     }
 
     let target: { ip: string; port: number };
     try {
-        target = await getInstanceTarget(instanceId, instanceCore, userId);
+        target = await getInstanceTarget(instance, instanceCore, userId);
     } catch {
         return rejectJupyterUpgrade(socket, 502);
     }
@@ -288,33 +289,29 @@ export function stopProxyCacheCleanup() {
 }
 
 // Verify if the user has access to the specified instance
-async function verifyInstanceAccess(instance_id: string, user_id: string | undefined, instanceCore: InstanceCore): Promise<boolean> {
+async function getOwnedInstance(instance_id: string, user_id: string | undefined, instanceCore: InstanceCore) {
     if (!user_id) {
-        return false;
+        return null;
     }
 
     try {
-        // Get the instance information from the database
-        const instance = await instanceCore.getInstanceById(instance_id);
+        const instance = await instanceCore.getProxyInstance(instance_id);
+        if (!instance) return null;
 
         // Verify that the requesting user owns this instance
         if (instance.userId !== user_id) {
             Logger.warn(`User ${user_id} attempted to access instance ${instance_id} owned by ${instance.userId}`);
-            return false;
+            return null;
         }
 
-        return true;
+        return instance;
     } catch (error) {
         Logger.error(`Error verifying instance ownership: ${error instanceof Error ? error.message : String(error)}`);
-        return false;
+        return null;
     }
 }
 
-// Replace the existing getInstanceTarget function
-const getInstanceTarget = async (instance_id: string, instanceCore: InstanceCore, user_id?: string | undefined) => {
-    // Get the instance information from the database
-    const instance = await instanceCore.getInstanceById(instance_id);
-
+const getInstanceTarget = async (instance: ProxyInstance | null, instanceCore: InstanceCore, user_id?: string) => {
     if (!instance) {
         throw new Error('Failed to retrieve instance');
     }
@@ -331,7 +328,7 @@ const getInstanceTarget = async (instance_id: string, instanceCore: InstanceCore
 
 
     // Fall back to the previous approach if no host IP or mapped port is available
-    const containerIP = await instanceCore.getContainerIP(instance_id, user_id);
+    const containerIP = await instanceCore.getContainerIP(instance, user_id);
     if (!containerIP || !containerIP.ip) {
         throw new Error('Failed to retrieve container IP');
     }
@@ -356,8 +353,8 @@ export const jupyterProxyMiddleware = async (req: Request & { user?: { id: strin
     }
 
     // Verify instance ownership
-    const hasAccess = await verifyInstanceAccess(instance_id, req.user?.id, instanceCore);
-    if (!hasAccess) {
+    const instance = await getOwnedInstance(instance_id, req.user?.id, instanceCore);
+    if (!instance) {
         if (!res.headersSent) {
             res.writeHead(403, { 'Content-Type': 'text/plain' });
             res.end('Access denied');
@@ -369,7 +366,7 @@ export const jupyterProxyMiddleware = async (req: Request & { user?: { id: strin
         // Retrieve the instance-specific target if not already cached
         let entry = proxyCache.get(instance_id);
         if (!entry) {
-            const { ip, port } = await getInstanceTarget(instance_id, instanceCore, req.user?.id);
+            const { ip, port } = await getInstanceTarget(instance, instanceCore, req.user?.id);
             if (!ip) {
                 throw new Error(`Could not determine IP for instance ${instance_id}`);
             }
@@ -465,8 +462,8 @@ export const vncProxyMiddleware = async (
     }
 
     // Verify instance ownership
-    const hasAccess = await verifyInstanceAccess(instance_id, req.user?.id, instanceCore);
-    if (!hasAccess) {
+    const instance = await getOwnedInstance(instance_id, req.user?.id, instanceCore);
+    if (!instance) {
         if (!res.headersSent) {
             res.writeHead(403, { 'Content-Type': 'text/plain' });
             res.end('Access denied: You do not have permission to access this instance');
@@ -478,7 +475,7 @@ export const vncProxyMiddleware = async (
         // Get or create proxy instance
         let entry = vncProxyCache.get(instance_id);
         if (!entry) {
-            const { ip, port } = await getInstanceTarget(instance_id, instanceCore, req.user?.id);
+            const { ip, port } = await getInstanceTarget(instance, instanceCore, req.user?.id);
             if (!ip) {
                 throw new Error(`Could not determine IP for instance ${instance_id}`);
             }
@@ -604,7 +601,8 @@ export const registerVNCSocketServer = (server: WebSocketServer, instanceCore: I
             let ip = ''; // Initialize with a default value
             let port = 0; // Initialize with a default value
             try {
-                const result = await getInstanceTarget(instance_id, instanceCore);
+                const instance = await instanceCore.getProxyInstance(instance_id);
+                const result = await getInstanceTarget(instance, instanceCore);
 
                 // ip = 'localhost';
                 ({ ip, port } = result);

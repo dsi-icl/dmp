@@ -42,6 +42,21 @@ test('checks pending monitors without fetching histories or rescheduling claimed
         })));
         expect(await jobs.countDocuments({ ...pending, name: sync })).toBe(1);
         expect(await jobs.find({ ...pending, name: status }).toArray()).toMatchObject([{ history }]);
+
+        const eth0 = { addresses: [{ family: 'inet', address: '127.0.0.1' }] };
+        await instances.updateOne({ id: 'lab' }, { $set: {
+            instanceToken: 'omit', lxdState: { hostIp: '127.0.0.2', network: { eth0, other: {} } }, hostMapPort: 30100
+        } });
+        const instance = await core.getProxyInstance('lab');
+        expect(instance).toEqual({
+            id: 'lab', userId, status: 'RUNNING', hostMapPort: 30100,
+            lxdState: { hostIp: '127.0.0.2', network: { eth0 } }
+        });
+        if (!instance) throw new Error('Missing routing record');
+        const read = jest.spyOn(instances, 'findOne');
+        expect(await core.getContainerIP(instance, userId)).toMatchObject({ ip: '127.0.0.1' });
+        await expect(core.getContainerIP(instance, 'other')).rejects.toThrow('not authorized');
+        expect(read).not.toHaveBeenCalled();
     } finally {
         await client.close();
         await server.stop();
