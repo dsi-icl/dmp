@@ -138,6 +138,29 @@ test('scopes WebDAV reads without changing the combined listing or who sees othe
     expect(admin['bob'].find(d => d.id === 'shared')?.sharedUsers).toEqual(sharedUsers);
 });
 
+test('keeps WebDAV paths and shared roots without loading file details or recipient lists', async () => {
+    const sharedUsers = [owner.id, 'other'].map(iid => ({ iid, ...permissions }));
+    const drives = client.db().collection('drives');
+    await drives.insertMany([
+        { ...node('base', ['root']), parent: null, sharedUsers },
+        { ...node('shared', [], 'hidden-parent', 'f4'), managerId: 'bob', sharedUsers },
+        { ...node('private', []), managerId: 'bob' }
+    ]);
+    const mine = await core.getDrivePaths(owner, 'own');
+    expect(Object.keys(mine)).toEqual([owner.id]);
+    expect(mine[owner.id].find(d => d.id === 'left')).toEqual({
+        id: 'left', name: 'left', path: ['base', 'root', 'a', 'left'], type: enumDriveNodeTypes.FILE,
+        fileId: 'f1', managerId: owner.id, parent: 'a'
+    });
+    expect(mine[owner.id].some(d => d.id === 'deleted')).toBe(false);
+    const shared = await core.getDrivePaths(owner, 'shared');
+    expect(Object.keys(shared)).toEqual(['bob']);
+    expect(shared['bob'].map(d => d.id)).toEqual(['shared', 'shared_by_bob']);
+    expect(shared['bob'][0]).not.toHaveProperty('sharedUsers');
+    expect(shared['bob'][0]).not.toHaveProperty('metadata');
+    expect(shared['bob'][1].name).toBe('Shared');
+});
+
 test('shares one tree in depth-first order without updating each subtree again', async () => {
     const ids = await core.shareDriveToUserViaEmail(owner, ['b@example.test', 'old@example.test', 'a@example.test', 'b@example.test'], 'root', permissions);
     expect(ids).toEqual(['root', 'z', 'right', 'a', 'left']);

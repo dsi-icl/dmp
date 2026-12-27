@@ -10,6 +10,8 @@ const creationParentProjection = { _id: 0, id: 1, path: 1, managerId: 1, sharedU
 const treeProjection = { _id: 0, id: 1, type: 1, children: 1, managerId: 1, path: 1, fileId: 1 };
 const copyProjection = { ...treeProjection, parent: 1, name: 1, description: 1, metadata: 1 };
 
+export type DrivePath = Pick<IDrive, 'id' | 'name' | 'path' | 'type' | 'fileId'>;
+
 export class DriveCore {
     db: DBType;
     fileCore: FileCore;
@@ -305,6 +307,14 @@ export class DriveCore {
      * @return Record<string, IDrive[] - An object where key is the user Id and value is the list of drive nodes.
      */
     public async getDrives(requester: IUserWithoutToken | undefined, rootId?: string, scope: 'own' | 'shared' | 'all' = 'all') {
+        return this.readDrives(requester, rootId, scope, false);
+    }
+
+    public async getDrivePaths(requester: IUserWithoutToken, scope: 'own' | 'shared'): Promise<Record<string, DrivePath[]>> {
+        return this.readDrives(requester, undefined, scope, true);
+    }
+
+    private async readDrives(requester: IUserWithoutToken | undefined, rootId: string | undefined, scope: 'own' | 'shared' | 'all', pathsOnly: boolean) {
         if (!requester) {
             throw new CoreError(
                 enumCoreErrors.NOT_LOGGED_IN,
@@ -339,7 +349,10 @@ export class DriveCore {
             'id': rootId ? new RegExp(`^${rootId}$`) : new RegExp('^.*$'),
             ...visibility
         } }]);
-        if (requester.type !== enumUserTypes.ADMIN && scope !== 'own') {
+        if (pathsOnly) {
+            // Grouping and synthetic roots also need managerId and parent.
+            availableDrives.project({ _id: 0, id: 1, managerId: 1, parent: 1, path: 1, name: 1, type: 1, fileId: 1 });
+        } else if (requester.type !== enumUserTypes.ADMIN && scope !== 'own') {
             const requesterId = { $literal: requester.id };
             availableDrives.addStage({ $set: {
                 sharedUsers: { $cond: [
