@@ -94,6 +94,42 @@ test('reads metadata once and looks up only the visible file uploader', async ()
     }]);
 });
 
+test('bounds concurrent file reads across lists and preserves batch order', async () => {
+    const { data_collection: data, files_collection: files } = core.db.collections;
+    const references = Array.from({ length: 90001 }, (_, i) => ({ fieldId: 'visible', value: i }));
+    const aggregate = jest.spyOn(data, 'aggregate').mockReturnValue({
+        toArray: async () => references
+    } as unknown as ReturnType<typeof data.aggregate>);
+    let active = 0;
+    let peak = 0;
+    const find = jest.spyOn(files, 'find').mockImplementation((filter, options) => {
+        const ids = (filter as { id: { $in: string[] } }).id.$in;
+        expect(options?.batchSize).toBe(ids.length + 1);
+        return {
+            project: () => ({
+                toArray: async () => {
+                    peak = Math.max(peak, ++active);
+                    await new Promise(resolve => setImmediate(resolve));
+                    if (ids[0] === '0') await new Promise(resolve => setImmediate(resolve));
+                    active--;
+                    return [{ id: ids[0] }];
+                }
+            })
+        } as unknown as ReturnType<typeof files.find>;
+    });
+    try {
+        const read = async () => core.getStudyFiles(requester, 'study', ['visible'], null);
+        const results = await Promise.all([read(), read()]);
+        expect(peak).toBe(8);
+        expect(find).toHaveBeenCalledTimes(20);
+        const expected = Array.from({ length: 10 }, (_, i) => ({ id: String(i * 10000) }));
+        expect(results).toEqual([expected, expected]);
+    } finally {
+        aggregate.mockRestore();
+        find.mockRestore();
+    }
+});
+
 test('filters file fields after resolving the latest definition, including type changes and deletions', async () => {
     const db = client.db();
     const field = { studyId: 'study', dataVersion: 'history', dataType: enumDataTypes.FILE };
