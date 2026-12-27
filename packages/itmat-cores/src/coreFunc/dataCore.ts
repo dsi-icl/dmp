@@ -158,11 +158,9 @@ export class DataCore {
                     { fieldId: { $in: [new RegExp('^.*$')] } }
                 ]
             }
-        }, {
-            $sort: {
-                'life.createdTime': -1
-            }
-        }, {
+        }, { $sort: { 'life.createdTime': -1 } },
+        ...(selectedFields?.length === 1 ? [{ $limit: 1 }] : []),
+        {
             $group: {
                 _id: '$fieldId',
                 doc: { $first: '$$ROOT' }
@@ -1189,6 +1187,8 @@ export class DataCore {
                 const rows = await runFieldQuery(async () => collection.aggregate<IData>([
                     { $match: { ...match, fieldId: ids.length === 1 ? ids[0] : { $in: ids } } },
                     { $sort: { 'life.createdTime': -1 } },
+                    // A single scalar field has only one group. Stop at its newest permitted row, even if deleted.
+                    ...(!multiRow && ids.length === 1 ? [{ $limit: 1 }] : []),
                     ...(multiRow && mode !== 'fileReferences' ? [{ $project: trimMetadata }] : []),
                     { $group: {
                         _id: groupBy,
