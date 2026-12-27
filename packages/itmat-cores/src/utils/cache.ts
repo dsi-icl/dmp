@@ -35,19 +35,13 @@ export async function convertToBufferAndUpload(fileCore: FileCore, requester: IU
 
 export async function getJsonFileContents(objStore: ObjectStore, buckerId: string, uri: string): Promise<Record<string, unknown>> {
     try {
-        // Get the Readable stream from the downloadFile method
         const stream = await objStore.downloadFile(buckerId, uri);
-
-        // Accumulate the stream data
         const chunks: Buffer[] = [];
         for await (const chunk of stream) {
-            chunks.push(Buffer.from(chunk));
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         }
-
-        // Convert the accumulated data to a string
-        const data = Buffer.concat(chunks).toString('utf-8');
-        // Parse and return the JSON object
-        return JSON.parse(data);
+        const data = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+        return JSON.parse(data.toString('utf8'));
     } catch {
         throw new Error('Failed to fetch and parse JSON file.');
     }
