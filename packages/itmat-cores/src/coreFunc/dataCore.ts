@@ -50,6 +50,8 @@ type EditFieldInput = CreateFieldInput;
 
 const FIELD_BATCH_SIZE = 20;
 const MAX_FIELD_QUERIES = 8;
+const versionProjection = { '_id': 0, 'id': 1, 'currentDataVersion': 1, 'dataVersions.id': 1 };
+const existenceProjection = { _id: 1 };
 type FieldQueryMode = 'data' | 'latest' | 'fileReferences';
 type QueryField = { fieldId: string; properties?: { name: string }[] };
 type UploadField = Pick<IField, 'fieldId' | 'dataType' | 'verifier'> & {
@@ -107,6 +109,31 @@ export class DataCore {
         this.dataTransformationCore = dataTransformationCore;
     }
 
+    private async requireStudy(studyId: string, projection: Record<string, number>) {
+        const study = await this.db.collections.studies_collection.findOne(
+            { 'id': studyId, 'life.deletedTime': null }, { projection }
+        );
+        if (!study) {
+            throw new CoreError(
+                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
+                'Study does not exist.'
+            );
+        }
+        return study;
+    }
+
+    private async requireStudyConfig(studyId: string) {
+        const config = await this.db.collections.configs_collection.findOne(
+            { type: enumConfigType.STUDYCONFIG, key: studyId }, { projection: existenceProjection }
+        );
+        if (!config) {
+            throw new CoreError(
+                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
+                'Study config not found.'
+            );
+        }
+    }
+
     /**
      * Get the list of fields of a study. Note, duplicate fields will be joined and only remain the latest one.
      *
@@ -132,13 +159,7 @@ export class DataCore {
             );
         }
 
-        const study = await this.db.collections.studies_collection.findOne({ 'id': studyId, 'life.deletedTime': null });
-        if (!study) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study does not exist.'
-            );
-        }
+        const study = await this.requireStudy(studyId, dataVersion === undefined ? versionProjection : existenceProjection);
 
         let availableDataVersions: Array<string | null> = [];
         if (dataVersion === null) {
@@ -585,13 +606,7 @@ export class DataCore {
             );
         }
 
-        const study = await this.db.collections.studies_collection.findOne({ 'id': studyId, 'life.deletedTime': null });
-        if (!study) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study does not exist.'
-            );
-        }
+        const study = await this.requireStudy(studyId, versionProjection);
 
         const availableDataVersions: Array<string | null> = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
         availableDataVersions.push(null);
@@ -609,7 +624,9 @@ export class DataCore {
         const categoryCodes = new Map<string, Set<string>>();
         const canWrite = this.permissionCore.createEntryPermissionChecker(roles, enumDataAtomicPermissions.WRITE);
 
-        const studyConfig = ((await this.db.collections.configs_collection.findOne({ type: enumConfigType.STUDYCONFIG, key: studyId }))?.properties ?? defaultSettings.studyConfig) as IStudyConfig;
+        const studyConfig = ((await this.db.collections.configs_collection.findOne(
+            { type: enumConfigType.STUDYCONFIG, key: studyId }, { projection: { 'properties.defaultRepresentationForMissingValue': 1 } }
+        ))?.properties ?? defaultSettings.studyConfig) as IStudyConfig;
 
         const response: IGenericResponse[] = [];
         let bulk = this.db.collections.data_collection.initializeUnorderedBulkOp();
@@ -840,21 +857,9 @@ export class DataCore {
             );
         }
 
-        const study = await this.db.collections.studies_collection.findOne({ 'id': studyId, 'life.deletedTime': null });
-        if (!study) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study does not exist.'
-            );
-        }
+        const study = await this.requireStudy(studyId, dataVersion === undefined ? versionProjection : existenceProjection);
 
-        const config = await this.db.collections.configs_collection.findOne({ type: enumConfigType.STUDYCONFIG, key: studyId });
-        if (!config) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study config not found.'
-            );
-        }
+        await this.requireStudyConfig(studyId);
 
         let fieldIds: string[] | undefined = selectedFieldIds;
         let availableDataVersions: Array<string | null> = [];
@@ -956,21 +961,9 @@ export class DataCore {
             );
         }
 
-        const study = await this.db.collections.studies_collection.findOne({ 'id': studyId, 'life.deletedTime': null });
-        if (!study) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study does not exist.'
-            );
-        }
+        const study = await this.requireStudy(studyId, versionProjection);
 
-        const config = await this.db.collections.configs_collection.findOne({ type: enumConfigType.STUDYCONFIG, key: studyId });
-        if (!config) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study config not found.'
-            );
-        }
+        await this.requireStudyConfig(studyId);
 
         const dataVersions: Array<string | null> = study.dataVersions.map(el => el.id);
         dataVersions.push(null);
@@ -1019,21 +1012,9 @@ export class DataCore {
             );
         }
 
-        const study = await this.db.collections.studies_collection.findOne({ 'id': studyId, 'life.deletedTime': null });
-        if (!study) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study does not exist.'
-            );
-        }
+        const study = await this.requireStudy(studyId, dataVersion === undefined ? versionProjection : existenceProjection);
 
-        const config = await this.db.collections.configs_collection.findOne({ type: enumConfigType.STUDYCONFIG, key: studyId });
-        if (!config) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study config not found.'
-            );
-        }
+        await this.requireStudyConfig(studyId);
 
         const readFiles = async () => {
             let availableDataVersions: Array<string | null> = [];
@@ -1327,13 +1308,7 @@ export class DataCore {
             );
         }
 
-        const study = await this.db.collections.studies_collection.findOne({ 'id': studyId, 'life.deletedTime': null });
-        if (!study) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study does not exist.'
-            );
-        }
+        await this.requireStudy(studyId, existenceProjection);
 
         await this.permissionCore.checkFieldOrDataPermission(requester, studyId, { fieldId: fieldId, properties: properties }, enumDataAtomicPermissions.DELETE);
         await this.db.collections.data_collection.insertOne({
@@ -1378,13 +1353,7 @@ export class DataCore {
                 enumCoreErrors.NO_PERMISSION_ERROR
             );
         }
-        const study = await this.db.collections.studies_collection.findOne({ 'id': studyId, 'life.deletedTime': null });
-        if (!study) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study does not exist.'
-            );
-        }
+        await this.requireStudy(studyId, existenceProjection);
         const fileType = (file.filename.split('.').pop() as string).toUpperCase();
         if (!Object.keys(enumFileTypes).includes(fileType)) {
             throw new CoreError(
@@ -1434,13 +1403,7 @@ export class DataCore {
                 enumCoreErrors.NO_PERMISSION_ERROR
             );
         }
-        const study = await this.db.collections.studies_collection.findOne({ 'id': studyId, 'life.deletedTime': null });
-        if (!study) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study does not exist.'
-            );
-        }
+        await this.requireStudy(studyId, existenceProjection);
         try {
             const parsedProperties = properties ? JSON.parse(properties) : {};
             const dataInput: IDataInput[] = [{
@@ -1492,13 +1455,7 @@ export class DataCore {
             );
         }
 
-        const study = await this.db.collections.studies_collection.findOne({ 'id': studyId, 'life.deletedTime': null });
-        if (!study) {
-            throw new CoreError(
-                enumCoreErrors.CLIENT_ACTION_ON_NON_EXISTENT_ENTRY,
-                'Study does not exist.'
-            );
-        }
+        const study = await this.requireStudy(studyId, { currentDataVersion: 1 });
 
         const generatedSummary = async () => {
             const [
