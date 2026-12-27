@@ -32,26 +32,18 @@ export class StudyCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        let studies: IStudy[] = [];
-        if (requester.type === enumUserTypes.ADMIN) {
-            studies = studyId ? await this.db.collections.studies_collection.find({ 'id': studyId, 'life.deletedTime': null }).toArray() :
-                await this.db.collections.studies_collection.find({ 'life.deletedTime': null }).toArray();
-        } else {
-            const roleStudyIds = (await this.permissionCore.getRolesOfUser(requester, requester.id)).map(role => role.studyId);
-            const query: Filter<IStudy> = { 'life.deletedTime': null };
-            if (studyId) {
-                if (!roleStudyIds.includes(studyId)) {
-                    throw new CoreError(
-                        enumCoreErrors.NO_PERMISSION_ERROR,
-                        'No permission to access the study.'
-                    );
-                }
-                query.id = studyId;
-            } else {
-                query.id = { $in: roleStudyIds };
+        const query: Filter<IStudy> = { 'life.deletedTime': null };
+        if (studyId) {
+            if (requester.type !== enumUserTypes.ADMIN && !await this.permissionCore.hasStudyRole(requester, studyId)) {
+                throw new CoreError(enumCoreErrors.NO_PERMISSION_ERROR, 'No permission to access the study.');
             }
-            studies = await this.db.collections.studies_collection.find(query).toArray();
+            query.id = studyId;
+        } else if (requester.type !== enumUserTypes.ADMIN) {
+            const ids = await this.permissionCore.getUserStudyIds(requester);
+            if (!ids.length) return [];
+            query.id = { $in: ids };
         }
+        const studies = await this.db.collections.studies_collection.find(query).toArray();
         if (studies.length === 0 && studyId) {
             throw new CoreError(
                 enumCoreErrors.NO_PERMISSION_ERROR,
