@@ -3,11 +3,13 @@ import { v4 as uuid } from 'uuid';
 import { seedUsers } from './seed/users';
 import { seedOrganisations } from './seed/organisations';
 import { seedConfigs } from './seed/config';
+import { queryIndexes } from './queryIndexes';
 const collections = {
     jobs_collection: {
         name: 'JOB_COLLECTION',
         indexes: [
-            { key: { id: 1 }, unique: true }
+            { key: { id: 1 }, unique: true },
+            queryIndexes.jobs_collection
         ]
     },
     users_collection: {
@@ -34,7 +36,8 @@ const collections = {
     log_collection: {
         name: 'LOG_COLLECTION',
         indexes: [
-            { key: { id: 1 }, unique: true }
+            { key: { id: 1 }, unique: true },
+            queryIndexes.log_collection
         ]
     },
     data_collection: {
@@ -47,7 +50,8 @@ const collections = {
     roles_collection: {
         name: 'ROLE_COLLECTION',
         indexes: [
-            { key: { id: 1 }, unique: true }
+            { key: { id: 1 }, unique: true },
+            queryIndexes.roles_collection
         ]
     },
     field_dictionary_collection: {
