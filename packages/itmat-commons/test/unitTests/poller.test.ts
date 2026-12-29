@@ -255,6 +255,22 @@ describe('Job scheduling', () => {
         expect(await scheduler().findNextJob()).toBeNull();
     });
 
+    it('keeps the rejection message in history and processes the next job', async () => {
+        await jobs.insertMany([job('first', { priority: 1 }), job('second')]);
+        const worker = poller(async ({ id }) => {
+            if (id === 'first') throw new Error('Not Found');
+            return { successful: true };
+        });
+        await worker.checkForJobs();
+        await worker.checkForJobs();
+
+        expect(await jobs.findOne({ id: 'first' })).toMatchObject({
+            status: enumJobStatus.ERROR, counter: 1,
+            history: [{ status: enumJobHistoryStatus.FAILED, errors: ['Not Found'] }]
+        });
+        expect(await jobs.findOne({ id: 'second' })).toMatchObject({ status: enumJobStatus.FINISHED, counter: 1 });
+    });
+
     it('reschedules periodic jobs from completion and appends history once', async () => {
         await jobs.insertOne(job('monitor', { period: 60000 }));
         const action = jest.fn(async () => ({ successful: true }));
