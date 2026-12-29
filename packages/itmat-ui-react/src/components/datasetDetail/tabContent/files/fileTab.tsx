@@ -1,7 +1,7 @@
 import React, { FunctionComponent, useEffect, useState } from 'react';
 import { Progress, Button, Table, List, Modal, Upload, Form, Select, Input, notification, message, Typography, Tooltip } from 'antd';
 import { CloudDownloadOutlined, InboxOutlined, NumberOutlined } from '@ant-design/icons';
-import { enumConfigType, IStudyConfig, IStudy, IField, enumDataTypes, IStudyFileBlock, enumUserTypes, IUserWithoutToken, deviceTypes } from '@itmat-broker/itmat-types';
+import { enumConfigType, IStudyConfig, IStudy, enumDataTypes, IStudyFileBlock, enumUserTypes, IUserWithoutToken, deviceTypes } from '@itmat-broker/itmat-types';
 import LoadSpinner from '../../../reusable/loadSpinner';
 import css from './fileRepo.module.css';
 import { trpc } from '../../../../utils/trpc';
@@ -25,9 +25,8 @@ function retryFileQuery(attempt: number, error: { data?: { httpStatus?: number }
 export const FileRepositoryTabContent: FunctionComponent<{ study: IStudy }> = ({ study }) => {
     const whoAmI = trpc.user.whoAmI.useQuery();
     const getStudyConfig = trpc.config.getConfig.useQuery({ configType: enumConfigType.STUDYCONFIG, key: study.id, useDefault: true });
-    const getStudyFields = trpc.data.getStudyFields.useQuery({ studyId: study.id });
 
-    if (whoAmI.isLoading || getStudyConfig.isLoading || getStudyFields.isLoading) {
+    if (whoAmI.isLoading || getStudyConfig.isLoading) {
         return <>
             <div className='page_ariane'>Loading...</div>
             <div className='page_content'>
@@ -36,13 +35,12 @@ export const FileRepositoryTabContent: FunctionComponent<{ study: IStudy }> = ({
         </>;
     }
 
-    if (whoAmI.isError || getStudyConfig.isError || getStudyFields.isError) {
+    if (whoAmI.isError || getStudyConfig.isError) {
         const errorMessage = (
             <div>
                 <p>An error occurred:</p>
                 {whoAmI.isError && <p>{`whoAmI error: ${whoAmI.error.message}`}</p>}
                 {getStudyConfig.isError && <p>{`getStudyConfig error: ${getStudyConfig.error.message}`}</p>}
-                {getStudyFields.isError && <p>{`getStudyFields error: ${getStudyFields.error.message}`}</p>}
             </div>
         );
 
@@ -71,7 +69,6 @@ export const FileRepositoryTabContent: FunctionComponent<{ study: IStudy }> = ({
                 <FileBlock
                     key={JSON.stringify([study.id, whoAmI.data.id, index, block.fieldIds])}
                     user={whoAmI.data}
-                    fields={getStudyFields.data ?? []}
                     study={study}
                     block={block}
                     showDownloadButton={studyConfig?.showDownloadButton === true}
@@ -81,29 +78,46 @@ export const FileRepositoryTabContent: FunctionComponent<{ study: IStudy }> = ({
     </div >;
 };
 
-export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IField[], disabled: boolean, setIsUploading: (isUploading: boolean) => void, setProgress: (progress: number) => void }> = ({ study, fields, disabled, setIsUploading, setProgress }) => {
+type UploadProps = { study: IStudy, setIsUploading: (isUploading: boolean) => void, setProgress: (progress: number) => void };
+
+export const UploadFileComponent: FunctionComponent<UploadProps & { disabled: boolean }> = ({ disabled, ...props }) => {
+    const [open, setOpen] = useState(false);
+    return <>
+        <Button disabled={disabled} style={{ backgroundColor: 'powderblue' }} onClick={() => setOpen(true)}>Upload Files</Button>
+        {open && !disabled && <UploadDialog {...props} onClose={() => setOpen(false)} />}
+    </>;
+};
+
+const UploadDialog: FunctionComponent<UploadProps & { onClose: () => void }> = ({ study, onClose, setIsUploading, setProgress }) => {
     const utils = trpc.useUtils();
     const [__unused__api, contextHolder] = notification.useNotification();
-    const [isShowPanel, setIsShowPanel] = React.useState(false);
     const [fileList, setFileList] = useState<RcFile[]>([]);
     const [fileProperties, setFileProperties] = useState({
         fieldId: ''
     });
     const getCurrentDomain = trpc.domain.getCurrentDomain.useQuery();
+    // Match uploadData: published versions through the current one, plus unversioned fields.
+    const versions = study.dataVersions.slice(0, study.currentDataVersion + 1).map(version => version.id);
+    const getStudyFields = trpc.data.getStudyFields.useQuery({ studyId: study.id, versionId: [...versions, null] });
     const [form] = Form.useForm();
+
+    if (getCurrentDomain.isError || getStudyFields.isError) {
+        return <Modal open onCancel={onClose} footer={null}>
+            Could not load upload options. <Button onClick={() => {
+                if (getCurrentDomain.isError) void getCurrentDomain.refetch();
+                if (getStudyFields.isError) void getStudyFields.refetch();
+            }}>Retry</Button>
+        </Modal>;
+    }
+    if (!getCurrentDomain.isSuccess || !getStudyFields.isSuccess || getCurrentDomain.fetchStatus !== 'idle' || getStudyFields.fetchStatus !== 'idle') {
+        return <Modal open loading onCancel={onClose} footer={null} />;
+    }
+    const fields = getStudyFields.data.filter(el => el.dataType === enumDataTypes.FILE);
     const selectedField = fields.find(el => el.fieldId === fileProperties.fieldId);
-
-    if (getCurrentDomain.isLoading) {
-        return <LoadSpinner />;
-    }
-
-    if (getCurrentDomain.isError) {
-        return <div>An error occured.</div>;
-    }
 
     const handleUploadFile = async (variables: Record<string, string>) => {
         try {
-            setIsShowPanel(false);
+            onClose();
             setIsUploading(true);
             const formData = new FormData();
 
@@ -132,7 +146,6 @@ export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IFi
             if (response?.data?.result?.data?.id) {
                 void utils.data.getStudyFilesPage.invalidate({ studyId: study.id });
                 setIsUploading(false);
-                setIsShowPanel(false);
                 void message.success('File has been uploaded.');
             }
 
@@ -152,20 +165,14 @@ export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IFi
     };
     return (<div>
         {contextHolder}
-        <Button disabled={disabled} style={{ backgroundColor: 'powderblue' }} onClick={() => setIsShowPanel(true)}>Upload Files</Button>
         <Modal
-            open={isShowPanel && !disabled}
-            onCancel={() => {
-                setIsShowPanel(false);
-                setFileList([...[]]);
-            }}
+            open
+            onCancel={onClose}
             onOk={() => {
                 void handleUploadFile({
                     ...form.getFieldsValue(),
                     studyId: study.id
                 });
-                setFileList([]);
-                form.resetFields();
             }}
         >
             <Upload.Dragger
@@ -273,7 +280,7 @@ export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IFi
     </div >);
 };
 
-export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IField[], study: IStudy, block: IStudyFileBlock, showDownloadButton: boolean }> = ({ user, fields, study, block, showDownloadButton }) => {
+export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, study: IStudy, block: IStudyFileBlock, showDownloadButton: boolean }> = ({ user, study, block, showDownloadButton }) => {
     const [isUploading, setIsUploading] = useState(false);
     const utils = trpc.useUtils();
     const [progress, setProgress] = useState(0);
@@ -358,7 +365,7 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
                     <div>{block.title}</div>
                 </div>
                 <div>
-                    <UploadFileComponent study={study} fields={fields.filter(el => el.dataType === enumDataTypes.FILE)} disabled={!filePage} setIsUploading={setIsUploading} setProgress={setProgress} />
+                    <UploadFileComponent study={study} disabled={!filePage} setIsUploading={setIsUploading} setProgress={setProgress} />
                 </div>
             </div>
         }
