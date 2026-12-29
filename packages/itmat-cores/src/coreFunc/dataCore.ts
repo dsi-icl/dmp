@@ -972,15 +972,14 @@ export class DataCore {
     }
 
     public async getStudyFilesPage(requester: IUserWithoutToken | undefined, input: StudyFilesPageInput) {
-        const { skip, limit, ...query } = input;
-        query.fieldIds = [...new Set(query.fieldIds)];
+        const fieldIds = [...new Set(input.fieldIds)];
         const resolve = async () => {
-            const scope = await this.studyFileScope(requester, input.studyId, query.fieldIds);
+            const scope = await this.studyFileScope(requester, input.studyId, fieldIds);
             const fields = await scope.readFields();
             // MongoDB $group does not guarantee dictionary order.
             fields.sort((a, b) => a.fieldId < b.fieldId ? -1 : a.fieldId > b.fieldId ? 1 : 0);
             const key = JSON.stringify([
-                scope.requester.id, scope.roles, query, scope.versions, fields, scope.revision
+                scope.requester.id, scope.roles, input.studyId, fieldIds, scope.versions, fields, scope.revision
             ]);
             return { key, writers: scope.writers, references: async () => scope.references(fields) };
         };

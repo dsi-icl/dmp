@@ -337,6 +337,30 @@ describe('study file pages', () => {
         expect(reads).toContain('data');
     });
 
+    test('reuses only the unfiltered candidate IDs and expires derived rankings with them', async () => {
+        const scoped = { ...input, fieldIds: ['visits', 'no-access'] };
+        const time = jest.spyOn(Date, 'now').mockReturnValue(1000);
+        try {
+            // Matches one filename and one custom property.
+            expect((await core.getStudyFilesPage(reader, { ...scoped, search: 'alpha' })).total).toBe(2);
+            expect((await core.getStudyFilesPage(reader, scoped)).total).toBe(3);
+            time.mockReturnValue(59000);
+            reads.length = 0;
+            const byName = await core.getStudyFilesPage(reader, { ...scoped, sortBy: 'fileName', limit: 3 });
+            expect(byName.files.map(file => file.id)).toEqual(['b', 'c', 'a']);
+            const search = { ...scoped, search: 'beta' };
+            expect(await core.getStudyFilesPage(reader, search)).toMatchObject({ files: [{ id: 'a' }], total: 1, totalSize: 11 });
+            expect(reads).not.toContain('data');
+            expect(reads).toContain('files');
+            expect(reads).toContain('roles');
+            time.mockReturnValue(61000);
+            expect((await core.getStudyFilesPage(reader, search)).total).toBe(1);
+            expect(reads).toContain('data');
+        } finally {
+            time.mockRestore();
+        }
+    });
+
     test('isolates identical roles by creator, rechecks property restrictions and rejects revoked access', async () => {
         const roles = client.db().collection('roles');
         const role = { users: reader.id };
@@ -419,15 +443,20 @@ describe('study file pages', () => {
         const ref = { studyId: input.studyId, fieldId: 'visits', value: 'pending-file', properties: { site: 'A', visit: 100 }, life: { createdTime: 1 } };
         const query = { ...input, search: 'incomplete' };
         try {
-            await db.collection('data').insertOne(ref);
+            // The REST upload writes the reference under the batch guard, then publishes the file.
+            await core.getStudyFilesPage(reader, input);
+            await withFileListWrite(core.db.collections, input.studyId, async () => db.collection('data').insertOne(ref));
+            expect((await core.getStudyFilesPage(reader, input)).total).toBe(3);
+            reads.length = 0;
             expect((await core.getStudyFilesPage(reader, query)).total).toBe(0);
+            expect(reads).not.toContain('data');
             reads.length = 0;
             expect((await core.getStudyFilesPage(reader, query)).total).toBe(0);
             expect(reads).not.toContain('data');
             await db.collection('files').insertOne({ ...studyFile, id: ref.value, fileName: 'incomplete', fileSize: 20 });
             expect(await core.getStudyFilesPage(reader, query)).toMatchObject({ total: 1, totalSize: 20 });
         } finally {
-            await db.collection('data').deleteOne({ value: ref.value });
+            await withFileListWrite(core.db.collections, input.studyId, async () => db.collection('data').deleteOne({ value: ref.value }));
             await db.collection('files').deleteOne({ id: ref.value });
         }
     });

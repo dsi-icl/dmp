@@ -54,7 +54,13 @@ function sortValue(file: FileRow, input: StudyFilesPageInput, dateFormat?: Intl.
 }
 
 export async function studyFilesPage(db: IDatabaseCollectionConfig, references: () => Promise<{ value: unknown }[]>,
-    input: StudyFilesPageInput, runBatches: RunBatches, cache: FileListCache, key?: string) {
+    input: StudyFilesPageInput, runBatches: RunBatches, cache: FileListCache, scopeKey?: string) {
+    const { sortBy, statistics, timeZone = 'UTC' } = input;
+    const keyword = input.search?.toLowerCase();
+    const customRanking = keyword || sortBy || input.descending === false;
+    const key = scopeKey && customRanking
+        ? JSON.stringify([scopeKey, keyword, sortBy, input.descending, input.property, input.propertyType, timeZone])
+        : scopeKey;
     const cached = key && cache.get(key);
     if (cached && (!cached.pending || !await db.files_collection.findOne(studyFileFilter(input.studyId, cached.pending), { projection: { _id: 1 } }))) {
         const previous = cached.uploaders;
@@ -64,9 +70,12 @@ export async function studyFilesPage(db: IDatabaseCollectionConfig, references: 
             if (page.files.length === page.expected) return { files: page.files, total: cached.ids.length, totalSize: cached.totalSize, byMonth: [], byUser: [] };
         }
     }
-    const ids = [...new Set((await references()).map(row => String(row.value)))];
-    const { sortBy, statistics, timeZone = 'UTC' } = input;
-    const keyword = input.search?.toLowerCase();
+    // Only the unfiltered default order contains every candidate. Re-read file
+    // metadata, including references that had no matching file at first load.
+    const base = scopeKey && customRanking ? cache.getEntry(scopeKey) : undefined;
+    const ids = base
+        ? (base.list.pending ? base.list.ids.concat(base.list.pending) : base.list.ids)
+        : [...new Set((await references()).map(row => String(row.value)))];
     // Rank lightweight rows across ALL authorized batches before hydrating just one page.
     const projection = {
         '_id': 0, 'id': 1, 'fileSize': 1, 'life.createdTime': 1,
@@ -120,7 +129,7 @@ export async function studyFilesPage(db: IDatabaseCollectionConfig, references: 
             const resolved = new Set(rows.map(row => row.id));
             list.pending = ids.filter(id => !resolved.has(id));
         }
-        cache.set(key, list);
+        cache.set(key, list, base?.expires);
     }
     return {
         files, total: matches.length, totalSize,
