@@ -106,6 +106,10 @@ function smoke() {
     stop(monitors);
     stop(actions);
     console.log('OK: 1 slow monitor, 2 concurrent actions, 5 jobs finished once, DMPAPI untouched');
+    const summaries = launch('summaries', 'executor', 'DMP_JOB_TYPES=STUDY_SUMMARY', 'DMP_JOB_CONCURRENCY=1');
+    check('summary');
+    stop(summaries);
+    console.log('OK: dedicated summary worker, mixed versions and deletes, DMPAPI untouched');
     const invalid = launch('bad-policy', 'executor', 'DMP_JOB_TYPES=LXD,UNKNOWN');
     assert.equal(docker('wait', invalid), '1');
     console.log('OK: invalid worker policy rejected');

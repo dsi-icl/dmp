@@ -30,6 +30,7 @@ beforeAll(async () => {
     client = await MongoClient.connect(server.getUri(), { monitorCommands: true });
     const database = client.db();
     const db = { collections: {
+        jobs_collection: database.collection('jobs'),
         roles_collection: database.collection('roles'),
         studies_collection: database.collection('studies'),
         configs_collection: database.collection('configs'),
@@ -188,6 +189,9 @@ test('keeps upload options and role restrictions separate across fields, rows an
             clip, { ...clip, properties: second.properties }, { ...clip, value: '1' },
             second, { ...second, properties: clip.properties }, { ...second, value: '99999' }
         ]);
+        expect(await db.collection('jobs').findOne({ id: 'study-summary:study' })).toMatchObject({
+            status: 'PENDING', metadata: { revision: 1 }
+        });
         expect(results).toMatchObject([
             { id: '0', successful: true },
             { id: '1', successful: false, code: enumCoreErrors.NO_PERMISSION_ERROR },

@@ -31,6 +31,7 @@ export interface IJobHistory {
 
 export enum enumJobType {
     DMPAPI = 'DMPAPI',
+    STUDY_SUMMARY = 'STUDY_SUMMARY',
     AE = 'AE',
     SYSTEMPROCESS = 'SYSTEMPROCESS',
     LXD = 'LXD',

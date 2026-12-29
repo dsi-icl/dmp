@@ -4,6 +4,7 @@ import { objStore } from './objStore/objStore';
 import { Router } from './server/router';
 import { Runner } from './server/server';
 import { JobPoller } from '@itmat-broker/itmat-commons';
+import { refreshStudySummary } from '@itmat-broker/itmat-cores';
 import { JobDispatcher } from './jobDispatch/dispatcher';
 import { MongoClient } from 'mongodb';
 import { APIHandler } from './jobHandlers/apiJobHandler';
@@ -31,6 +32,9 @@ class ITMATJobExecutorRunner extends Runner {
         jobDispatcher.registerJobType(enumJobType.DMPAPI, APIHandler.getInstance.bind(APIHandler));
         jobDispatcher.registerJobType(enumJobType.LXD, LXDJobHandler.getInstance.bind(LXDJobHandler));
         jobDispatcher.registerJobType(enumJobType.LXD_MONITOR, LXDMonitorHandler.getInstance.bind(LXDMonitorHandler));
+        jobDispatcher.registerJobType(enumJobType.STUDY_SUMMARY, async () => ({
+            execute: async job => refreshStudySummary(db.collections, job)
+        }));
 
         const types = process.env['DMP_JOB_TYPES']?.split(',').map(type => type.trim());
         if (types && !types.every(type => jobDispatcher.hasHandler(type))) {

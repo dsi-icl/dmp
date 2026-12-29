@@ -29,7 +29,7 @@ docker run -d --name dmp-executor --network dmp --restart always \
 With no extra settings, one executor handles the entire queue as before. The following variables
 apply to the executor in `all` and `executor` modes, not to `server`:
 
-- `DMP_JOB_TYPES`: comma-separated list of registered types (`LXD`, `LXD_MONITOR`, `DMPAPI`). Omit for no filter. Unassigned jobs stay queued.
+- `DMP_JOB_TYPES`: comma-separated list of registered types (`LXD`, `LXD_MONITOR`, `DMPAPI`, `STUDY_SUMMARY`). Omit for no filter. Unassigned jobs stay queued.
 - `DMP_JOB_CONCURRENCY`: positive integer limiting in-flight jobs **in total per executor**, including result writes. With a valid `pollingInterval`, the executor still attempts at most one claim per tick, with no concurrency cap unless set. Otherwise it fills available slots (default: 4) and polls every 10 seconds when idle.
 
 Empty or unknown types and invalid limits fail startup. To keep slow monitors from occupying
@@ -38,6 +38,7 @@ operation slots, replace the single executor above with workers using these resp
 ```sh
 -e DMP_ROLE=executor -e DMP_JOB_TYPES=LXD_MONITOR -e DMP_JOB_CONCURRENCY=1
 -e DMP_ROLE=executor -e DMP_JOB_TYPES=LXD,DMPAPI -e DMP_JOB_CONCURRENCY=2
+-e DMP_ROLE=executor -e DMP_JOB_TYPES=STUDY_SUMMARY -e DMP_JOB_CONCURRENCY=1
 ```
 
 Use distinct container names, assign each required type to one worker, and stop the unfiltered
@@ -48,13 +49,26 @@ The script uses the local image and the two fixture images pinned in the script 
 It creates an internal network, temporary MongoDB and MinIO, and removes the test containers on exit.
 It also checks worker isolation and concurrency using an HTTP stub, not a live LXD cluster.
 
+#### Study dashboard
+
+The default executor handles summaries automatically. If you filter job types, assign
+`STUDY_SUMMARY` to a worker or dashboards will stay pending. A dedicated worker with a
+limit of one avoids occupying AE slots. This does not limit the load on MongoDB.
+
+The first visit queues a refresh if needed. Upload batches, deletes and version publication
+request a refresh on the same job per study. During a refresh the dashboard shows the last
+successful record counts and timestamp, or a preparing message, and checks again every
+five seconds. Fields and access statistics are read live with each available snapshot.
+Use **Refresh summary** after out-of-band writes or a logged enqueue failure; use **Retry**
+after a failed scan. The original synchronous `getStudyDataSummary` API is unchanged.
+
 #### Recovery and safe upgrades
 
 A worker atomically claims a due job for five minutes and renews every 100 seconds through
 result persistence. Other workers skip active claims. After expiry, only the new claim owner
 can record a result for that job. Recovery depends on what was interrupted:
 
-- An unstarted job or `LXD_MONITOR/state` refresh can run again.
+- An unstarted job, `LXD_MONITOR/state` or `STUDY_SUMMARY` refresh can run again.
 - Before entering any other handler (including LXD mutations, `sync-deletion` and DMPAPI),
   the worker records dispatch intent on the claim. If the worker disappears after that point,
   its replacement records **outcome unknown**, without automatically dispatching that attempt

@@ -100,13 +100,15 @@ export class JobPoller {
         }, CLAIM_DURATION_MS / 3);
 
         try {
-            // A state refresh can be repeated. Other handlers can mutate external state
+            // Read-only refreshes can be repeated. Other handlers can mutate external state
             // (including sync-deletion), so persist dispatch intent before calling them.
             if (job.claim.dispatched) {
                 await this.complete(job, owner, { successful: false, error: 'Executor interrupted after dispatch began; outcome unknown. Verify before retrying.' });
                 return true;
             }
-            if (job.type !== enumJobType.LXD_MONITOR || job.metadata?.operation !== enumMonitorType.STATE) {
+            const replayable = job.type === enumJobType.STUDY_SUMMARY ||
+                (job.type === enumJobType.LXD_MONITOR && job.metadata?.operation === enumMonitorType.STATE);
+            if (!replayable) {
                 const marked = await jobCollection.updateOne(
                     { ...owner, 'claim.expiresAt': { $gt: Date.now() } },
                     { $set: { 'claim.dispatched': true } }
@@ -129,6 +131,20 @@ export class JobPoller {
     private async complete(job: IJob, owner: mongodb.Filter<IJob>, result: IJobActionReturn): Promise<void> {
         const { jobCollection, jobSchedulerConfig } = this;
         const time = Date.now();
+        if (job.type === enumJobType.STUDY_SUMMARY) {
+            // A batch written mid-scan supersedes this revision. Release only our lease
+            // in that case, leaving the newer refresh pending and the old snapshot intact.
+            const published = await jobCollection.updateOne({ ...owner, 'metadata.revision': job.metadata['revision'] }, {
+                $set: result.successful
+                    ? { 'status': enumJobStatus.FINISHED, 'metadata.counts': result.result, 'metadata.updatedAt': time }
+                    : { status: enumJobStatus.ERROR },
+                $unset: { claim: '' },
+                $inc: { counter: 1 },
+                $push: { history: { $each: [{ time, status: result.successful ? enumJobHistoryStatus.SUCCESS : enumJobHistoryStatus.FAILED }], $slice: -1 } }
+            });
+            if (!published.matchedCount) await jobCollection.updateOne(owner, { $unset: { claim: '' } });
+            return;
+        }
         const next: Partial<IJob> = {};
         if (job.period !== null) {
             next.nextExecutionTime = time + job.period;
