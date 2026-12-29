@@ -42,7 +42,6 @@ function serverSpinning() {
 
     if (interfaceRouter !== undefined) {
         console.info('Renewing executor server ...');
-        interfaceRunner = new ITMATJobExecutorRunner(config);
         console.info(`Destroying ${interfaceSockets.size} sockets ...`);
         interfaceSockets.forEach((socket) => {
             socket.destroy();
@@ -50,7 +49,10 @@ function serverSpinning() {
         interfaceSockets.clear();
         interfaceServer.close(() => {
             console.info(`Shuting down executor server ${process.pid} ...`);
-            serverStart();
+            interfaceRunner.stop().then(() => {
+                interfaceRunner = new ITMATJobExecutorRunner(config);
+                serverStart();
+            }).catch(error => console.error('Failed to stop the previous executor.', error));
         });
     } else {
         serverStart();

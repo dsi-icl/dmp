@@ -16,12 +16,10 @@ const monitorProjection = { _id: 0, id: 1, name: 1, project: 1 };
 
 export class LXDMonitorHandler extends APIHandler {
     private static instance: LXDMonitorHandler;
-    private readonly instanceCollection: mongodb.Collection<IInstance>;
     private instanceErrors: Map<string, {count: number, lastLogged: number}> = new Map();
 
-    constructor() {
-        super();
-        this.instanceCollection = db.collections.instance_collection;
+    private get instanceCollection(): mongodb.Collection<IInstance> {
+        return db.collections.instance_collection;
     }
 
     public static override async getInstance(): Promise<APIHandler> {

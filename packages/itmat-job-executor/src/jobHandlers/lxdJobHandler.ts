@@ -15,11 +15,9 @@ import { db } from '../database/database';
 
 export class LXDJobHandler extends APIHandler {
     private static instance: LXDJobHandler;
-    private readonly instanceCollection: mongodb.Collection<IInstance>;
 
-    private constructor() {
-        super();
-        this.instanceCollection = db.collections.instance_collection;
+    private get instanceCollection(): mongodb.Collection<IInstance> {
+        return db.collections.instance_collection;
     }
 
     public static override async getInstance(): Promise<LXDJobHandler> {

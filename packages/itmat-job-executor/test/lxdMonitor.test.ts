@@ -1,5 +1,6 @@
-import { enumInstanceStatus, enumMonitorType, IJob } from '@itmat-broker/itmat-types';
+import { enumInstanceStatus, enumMonitorType, enumOpeType, IJob } from '@itmat-broker/itmat-types';
 import { db } from '../src/database/database';
+import { LXDJobHandler } from '../src/jobHandlers/lxdJobHandler';
 import { LXDMonitorHandler } from '../src/jobHandlers/lxdMonitorHandler';
 
 jest.mock('../src/jobHandlers/apiJobHandler', () => ({ APIHandler: class {} }));
@@ -33,6 +34,19 @@ function setup(rows = instances) {
     };
     return { run, find, updateOne, ...lxdManager };
 }
+
+test('both LXD handlers use the current collection after an executor restart', async () => {
+    const { run, find } = setup([]);
+    const handler = await LXDJobHandler.getInstance();
+    const current = { find: jest.fn(() => ({ toArray: async () => [] })), findOne: jest.fn().mockResolvedValue(null) };
+    Object.assign(db.collections, { instance_collection: current });
+    await run();
+    const metadata: IJob['metadata'] = { operation: enumOpeType.START, instanceId: 'missing' };
+    await handler.execute({ metadata } as IJob);
+    expect(find).not.toHaveBeenCalled();
+    expect(current.find).toHaveBeenCalledTimes(1);
+    expect(current.findOne).toHaveBeenCalledWith({ id: 'missing' });
+});
 
 test('resolves each node once per run but reads placement and writes state for every instance', async () => {
     const { run, find, updateOne, getInstanceLocation, getInstanceHostIp, getInstanceState } = setup();
