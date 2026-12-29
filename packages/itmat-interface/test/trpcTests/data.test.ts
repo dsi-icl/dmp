@@ -2784,6 +2784,99 @@ if (global.hasMinio) {
             expect(response.body.result.data[0].fieldId).toBe('1');
             expect(response.body.result.data[1].fieldId).toBe('1');
         });
+        describe('study data cache', () => {
+            const read = async (options = {}) => {
+                const response = await authorisedUser.get('/trpc/data.getStudyData?input=' +
+                    encodeQueryParams({ studyId: study.id, fieldIds: ['1'], useCache: true, ...options }));
+                expect(response.status).toBe(200);
+                return response.body.result.data;
+            };
+            const upload = async (value: string) => authorisedUser.post('/trpc/data.uploadStudyData')
+                .send({ studyId: study.id, data: [{ fieldId: '1', value }] }).expect(200);
+
+            beforeEach(async () => {
+                await authorisedUser.post('/trpc/data.createStudyField')
+                    .send({ studyId: study.id, fieldName: 'Test', fieldId: '1', description: '', dataType: enumDataTypes.INTEGER })
+                    .expect(200);
+                await upload('12');
+            });
+
+            test('a hit returns the same array as the first read', async () => {
+                const first = await read();
+                expect(first).toMatchObject([{ fieldId: '1', value: 12 }]);
+                expect(await read()).toEqual(first);
+                expect(await db.collections.cache_collection.countDocuments()).toBe(1);
+            });
+
+            test('a hit preserves the requested transformation', async () => {
+                const options = { aggregation: { grouped: [{ operationName: 'GROUP', params: { keys: ['fieldId'], skipUnmatch: false } }] } };
+                const first = await read(options);
+                expect(first).toMatchObject({ grouped: [[{ fieldId: '1', value: 12 }]] });
+                expect(await read(options)).toEqual(first);
+            });
+
+            test('cold reads never reuse hot data', async () => {
+                expect(await read()).toHaveLength(1);
+                expect(await read({ fromCold: true })).toEqual([]);
+            });
+
+            test('different field orders keep their own result order and duplicates', async () => {
+                await authorisedUser.post('/trpc/data.createStudyField')
+                    .send({ studyId: study.id, fieldName: 'Second', fieldId: '11', description: '', dataType: enumDataTypes.INTEGER })
+                    .expect(200);
+                await authorisedUser.post('/trpc/data.uploadStudyData')
+                    .send({ studyId: study.id, data: [{ fieldId: '11', value: '23' }] }).expect(200);
+                for (const fieldIds of [['1', '11', '1'], ['11', '1', '1']]) {
+                    expect(await read({ fieldIds })).toMatchObject(fieldIds.map(fieldId => ({ fieldId })));
+                }
+            });
+
+            test('a new upload supersedes a cached value', async () => {
+                await read();
+                await upload('23');
+                expect(await read()).toMatchObject([{ fieldId: '1', value: 23 }]);
+            });
+
+            test('a changed role cannot reuse the old visible field list', async () => {
+                await read();
+                await db.collections.roles_collection.updateOne({ studyId: study.id }, { $set: { 'dataPermissions.0.fields': ['^other$'] } });
+                expect(await read()).toEqual([]);
+            });
+
+            test('a property restriction applied during a cache download is respected', async () => {
+                // Own uploads remain visible even when a role restricts properties.
+                await db.collections.data_collection.updateMany({ studyId: study.id }, { $set: { 'life.createdUser': adminProfile.id } });
+                expect(await read()).toMatchObject([{ value: 12 }]);
+                const download = objStore.downloadFile.bind(objStore);
+                const spy = jest.spyOn(objStore, 'downloadFile').mockImplementationOnce(async (bucket, uri) => {
+                    await db.collections.roles_collection.updateOne({ studyId: study.id }, {
+                        $set: { 'dataPermissions.0.dataProperties': { site: ['^allowed$'] } }
+                    });
+                    return download(bucket, uri);
+                });
+                try {
+                    expect(await read()).toEqual([]);
+                    expect(spy).toHaveBeenCalledTimes(1);
+                } finally {
+                    spy.mockRestore();
+                }
+            });
+
+            test('an active batch bypasses both cache lookup and publication', async () => {
+                await read();
+                await db.collections.studies_collection.updateOne({ id: study.id }, { $inc: { 'metadata.fileListWriters': 1 } });
+                const spy = jest.spyOn(objStore, 'downloadFile');
+                try {
+                    expect(await read()).toMatchObject([{ value: 12 }]);
+                    expect(spy).not.toHaveBeenCalled();
+                    expect(await db.collections.cache_collection.countDocuments()).toBe(1);
+                } finally {
+                    spy.mockRestore();
+                    await db.collections.studies_collection.updateOne({ id: study.id }, { $inc: { 'metadata.fileListWriters': -1 } });
+                }
+            });
+        });
+
         test('Get data (cache initialized)', async () => {
             await authorisedUser.post('/trpc/data.createStudyField')
                 .send({

@@ -470,14 +470,14 @@ export class StudyCore {
 
                 // Execute batch if it reaches 1000 operations or if batch size limit is hit
                 if (documentCount % 1000 === 0) {
-                    await bulkOperation.execute();
+                    await withFileListWrite(this.db.collections, studyId, async () => bulkOperation.execute());
                     bulkOperation = this.db.collections.colddata_collection.initializeUnorderedBulkOp(); // Re-initialize bulk operation
                 }
             }
 
             // Execute any remaining operations in bulk
             if (documentCount % 1000 !== 0) {
-                await bulkOperation.execute();
+                await withFileListWrite(this.db.collections, studyId, async () => bulkOperation.execute());
             }
         }
 
