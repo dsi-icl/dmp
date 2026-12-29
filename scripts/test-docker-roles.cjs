@@ -29,14 +29,16 @@ config.database.database = 'role_test';
 config.server.port = 3080;
 config.pollingInterval = 200;
 config.useWebdav = false;
-config.lxdEndpoint = 'https://127.0.0.1:8443';
-config.lxdCertFile = { cert: '', key: '' };
+config.lxdEndpoint = 'http://probe:8090';
+// The client requires non-empty placeholders even for the test network's plain HTTP stub.
+config.lxdCertFile = { cert: '-----BEGIN LOCAL HTTP STUB-----', key: '-----BEGIN LOCAL HTTP STUB-----' };
 config.sessionsSecret = randomUUID();
 config.objectStore = { host: 'storage', port: 9000, useSSL: false, accessKey: 'minioadmin', secretKey: 'minioadmin' };
 
 const dir = mkdtempSync(join(tmpdir(), 'dmp-role-'));
-function launch(name, role) {
-    return run(name, '-v', dir + ':/itmat-base/config:ro', ...(role ? ['-e', 'DMP_ROLE=' + role] : []), image);
+function launch(name, role, ...env) {
+    if (role) env.push('DMP_ROLE=' + role);
+    return run(name, '-v', dir + ':/itmat-base/config:ro', ...env.flatMap(value => ['-e', value]), image);
 }
 
 function stop(id) {
@@ -49,7 +51,7 @@ function smoke() {
     run('storage', minio, 'server', '/tmp/data');
     const script = resolve(__dirname, '../test/fixtures/dockerRoleProbe.cjs');
     const probe = run('probe', '-v', dir + ':/itmat-base/config:ro', '-v', script + ':/itmat-base/probe.cjs:ro',
-        image, 'node', '-e', 'setInterval(() => {}, 60000)');
+        image, 'node', 'probe.cjs', 'mock-lxd');
     const check = (...args) => docker('exec', probe, 'node', 'probe.cjs', ...args);
     check('init');
     for (const role of [undefined, 'all']) {
@@ -76,6 +78,15 @@ function smoke() {
     stop(replacement);
     stop(server);
     console.log('OK: server alone, headless executor, replacement and shutdown');
+    const monitors = launch('monitors', 'executor', 'DMP_JOB_TYPES=LXD_MONITOR', 'DMP_JOB_CONCURRENCY=1');
+    const actions = launch('actions', 'executor', 'DMP_JOB_TYPES=LXD', 'DMP_JOB_CONCURRENCY=2');
+    check('policy');
+    stop(monitors);
+    stop(actions);
+    console.log('OK: 1 slow monitor, 2 concurrent actions, 5 jobs finished once, DMPAPI untouched');
+    const invalid = launch('bad-policy', 'executor', 'DMP_JOB_TYPES=LXD,UNKNOWN');
+    assert.equal(docker('wait', invalid), '1');
+    console.log('OK: invalid worker policy rejected');
     const bad = launch('invalid', 'invalid');
     assert.equal(docker('wait', bad), '1');
     console.log('OK: invalid role rejected');

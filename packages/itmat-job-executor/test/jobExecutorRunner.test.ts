@@ -16,10 +16,38 @@ const config = { pollingInterval: 500 } as IConfiguration;
 beforeEach(() => {
     jest.clearAllMocks();
     jest.useFakeTimers();
+    jest.replaceProperty(process, 'env', { ...process.env });
+    delete process.env['DMP_JOB_TYPES'];
+    delete process.env['DMP_JOB_CONCURRENCY'];
 });
 
 afterEach(() => {
+    jest.restoreAllMocks();
     jest.useRealTimers();
+});
+
+test.each([
+    ['DMP_JOB_TYPES', ''], ['DMP_JOB_TYPES', 'LXD,'], ['DMP_JOB_TYPES', 'AE'],
+    ['DMP_JOB_TYPES', 'LXD,SYSTEMPROCESS'], ['DMP_JOB_TYPES', 'unknown'],
+    ['DMP_JOB_CONCURRENCY', ''], ['DMP_JOB_CONCURRENCY', '0'], ['DMP_JOB_CONCURRENCY', '-1'],
+    ['DMP_JOB_CONCURRENCY', '1.5'], ['DMP_JOB_CONCURRENCY', '2x'], ['DMP_JOB_CONCURRENCY', '9007199254740992']
+])('rejects invalid %s=%s before opening connections', async (key, value) => {
+    process.env[key] = value;
+    const runner = new ITMATJobExecutorRunner(config);
+    await expect(runner.start()).rejects.toThrow(key);
+    expect(db.connect).not.toHaveBeenCalled();
+    expect(objStore.connect).not.toHaveBeenCalled();
+});
+
+test('routes only the requested registered types through a single claim query', async () => {
+    process.env['DMP_JOB_TYPES'] = 'LXD, LXD_MONITOR';
+    const runner = new ITMATJobExecutorRunner(config);
+    await runner.start();
+    await jest.advanceTimersByTimeAsync(500);
+    const claim = jest.mocked(db.collections.jobs_collection.findOneAndUpdate);
+    expect(claim).toHaveBeenCalledTimes(1);
+    expect(claim.mock.calls[0][0].type).toEqual({ $in: ['LXD', 'LXD_MONITOR'] });
+    await runner.stop();
 });
 
 test('repeated starts share one timer and stop drains polling before disconnecting', async () => {
@@ -32,6 +60,7 @@ test('repeated starts share one timer and stop drains polling before disconnecti
     claim.mockImplementationOnce(async () => new Promise<null>(resolve => { release = () => resolve(null); }));
     await jest.advanceTimersByTimeAsync(500);
     expect(claim).toHaveBeenCalledTimes(1);
+    expect(claim.mock.calls[0][0]).not.toHaveProperty('type');
     const stopping = runner.stop();
     await jest.advanceTimersByTimeAsync(1500);
     expect(db.closeConnection).not.toHaveBeenCalled();

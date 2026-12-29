@@ -14,7 +14,8 @@ export class JobPoller {
     private readonly pending = new Set<Promise<boolean>>();
 
     private readonly identity: string;
-    private readonly jobType?: string;
+    private readonly jobType: IJobPollerConfig['jobType'];
+    private readonly maxConcurrency: number;
     private readonly jobCollection: mongodb.Collection<IJob>;
     private readonly pollingInterval?: number;
     private readonly action: (document: IJob) => Promise<IJobActionReturn>;
@@ -30,6 +31,8 @@ export class JobPoller {
         if (typeof ms === 'number' && ms >= 1 && ms <= 2_147_483_647) {
             this.pollingInterval = ms;
         }
+        // Explicit intervals historically allowed a new job every tick, even during long AE operations.
+        this.maxConcurrency = config.maxConcurrency ?? (this.pollingInterval ? Infinity : DEFAULT_CONCURRENCY);
         this.action = config.action;
         this.setInterval = this.setInterval.bind(this);
         this.checkForJobs = this.checkForJobs.bind(this);
@@ -59,8 +62,7 @@ export class JobPoller {
     }
 
     public async checkForJobs(): Promise<void> {
-        if (this.stopped || this.claiming) return;
-        if (!this.pollingInterval && this.pending.size >= DEFAULT_CONCURRENCY) return;
+        if (this.stopped || this.claiming || this.pending.size >= this.maxConcurrency) return;
         const task = this.claimAndRun();
         this.pending.add(task);
         let completed;
@@ -70,7 +72,7 @@ export class JobPoller {
             this.pending.delete(task);
         }
         // A full worker pool couldn't claim ahead. Refill only when a job freed a slot, never on an empty poll.
-        if (completed && this.intervalObj && !this.pollingInterval && this.pending.size === DEFAULT_CONCURRENCY - 1) this.poll();
+        if (completed && this.intervalObj && !this.pollingInterval && this.pending.size === this.maxConcurrency - 1) this.poll();
     }
 
     private async claimAndRun(): Promise<boolean> {
@@ -137,14 +139,16 @@ export class JobScheduler {
         this.config = config;
     }
 
-    public async findNextJob(jobType?: string) {
+    public async findNextJob(jobType?: IJobPollerConfig['jobType']) {
         const now = Date.now();
         const filter: mongodb.Filter<IJob> = {
-            ...(jobType !== undefined ? { type: jobType as IJob['type'] } : {}),
             status: enumJobStatus.PENDING,
             nextExecutionTime: { $lte: now },
             $or: [{ claim: { $exists: false } }, { 'claim.expiresAt': { $lte: now } }]
         };
+        if (jobType !== undefined) {
+            filter.type = typeof jobType === 'string' ? jobType as IJob['type'] : { $in: jobType };
+        }
         if (this.config.reExecuteFailedJobs) {
             const failures = {
                 $filter: {

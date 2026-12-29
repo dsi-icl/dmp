@@ -77,8 +77,8 @@ describe('Job scheduling', () => {
         }
     });
 
-    it('starts immediately by default, refills four slots and goes idle when no more jobs are due', async () => {
-        await jobs.insertMany(Array.from({ length: 5 }, (_, i) => job(String(i))));
+    it.each([[undefined, 4], [1, 1], [2, 2]])('refills the default polling pool with concurrency %s', async (maxConcurrency, limit) => {
+        await jobs.insertMany(Array.from({ length: limit + 1 }, (_, i) => job(String(i))));
         let release!: () => void;
         const gate = new Promise<void>(resolve => { release = resolve; });
         let filled!: () => void;
@@ -88,23 +88,26 @@ describe('Job scheduling', () => {
         let started = 0;
         const action = async () => {
             started++;
-            if (started === 4) filled();
-            if (started === 5) drained();
+            if (started === limit) filled();
+            if (started === limit + 1) drained();
             await gate;
             return { successful: true };
         };
-        const worker = new JobPoller({ identity: 'default', jobCollection: jobs, jobSchedulerConfig: config, action });
+        const worker = new JobPoller({ identity: 'default', jobCollection: jobs, jobSchedulerConfig: config, action, maxConcurrency });
+        const claim = jest.spyOn(jobs, 'findOneAndUpdate');
         try {
             worker.setInterval();
             await full;
-            expect(await jobs.countDocuments({ claim: { $exists: true } })).toBe(4);
+            expect(claim).toHaveBeenCalledTimes(limit);
+            expect(await jobs.countDocuments({ claim: { $exists: true } })).toBe(limit);
             release();
             await drainedQueue;
         } finally {
             release();
             await worker.stop();
+            claim.mockRestore();
         }
-        expect(await jobs.countDocuments({ counter: 1, status: enumJobStatus.FINISHED })).toBe(5);
+        expect(await jobs.countDocuments({ counter: 1, status: enumJobStatus.FINISHED })).toBe(limit + 1);
     });
 
     it('waits for the next tick after an empty claim with three actions still running', async () => {
@@ -133,6 +136,41 @@ describe('Job scheduling', () => {
         }
     });
 
+    it('counts unfinished writes against the fixed-interval limit and waits for a new tick to refill', async () => {
+        jest.useFakeTimers();
+        const claim = jest.spyOn(jobs, 'findOneAndUpdate');
+        const write = jest.spyOn(jobs, 'updateOne');
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const worker = new JobPoller({
+            identity: 'fixed', jobCollection: jobs, jobSchedulerConfig: config,
+            pollingInterval: 200, maxConcurrency: 1, action: async () => ({ successful: true })
+        });
+        try {
+            const due = { ...job('start'), _id: new ObjectId(), claim: { id: 'lease', expiresAt: Date.now() + 300000 } };
+            claim.mockResolvedValueOnce(due).mockResolvedValue(null);
+            write.mockImplementationOnce(async () => {
+                await gate;
+                return { acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0, upsertedId: null };
+            });
+            worker.setInterval();
+            await jest.advanceTimersByTimeAsync(1000);
+            expect(write).toHaveBeenCalledTimes(1);
+            expect(claim).toHaveBeenCalledTimes(1);
+            release();
+            await jest.advanceTimersByTimeAsync(199);
+            expect(claim).toHaveBeenCalledTimes(1);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(claim).toHaveBeenCalledTimes(2);
+        } finally {
+            release();
+            await worker.stop();
+            write.mockRestore();
+            claim.mockRestore();
+            jest.useRealTimers();
+        }
+    });
+
     it('does not overlap claims while MongoDB is slow, and recovers after a failed claim', async () => {
         const worker = poller(jest.fn());
         const claim = jest.spyOn(jobs, 'findOneAndUpdate').mockRejectedValueOnce(new Error('unavailable'));
@@ -147,6 +185,18 @@ describe('Job scheduling', () => {
         } finally {
             claim.mockRestore();
         }
+    });
+
+    it('orders eligible types together and never claims a higher priority job outside the allowlist', async () => {
+        await jobs.insertMany([
+            job('other', { type: enumJobType.DMPAPI, priority: 100 }),
+            job('monitor', { priority: 1 }), job('start', { type: enumJobType.LXD, priority: 5 })
+        ]);
+        const types = [enumJobType.LXD_MONITOR, enumJobType.LXD];
+        expect((await scheduler().findNextJob(types))?.id).toBe('start');
+        expect((await scheduler().findNextJob(types))?.id).toBe('monitor');
+        expect(await scheduler().findNextJob(types)).toBeNull();
+        expect((await scheduler().findNextJob())?.id).toBe('other');
     });
 
     it('claims only the selected type and leaves higher priority AE jobs for other workers', async () => {

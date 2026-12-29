@@ -21,6 +21,10 @@ export class JobDispatcher {
         this._handlerCollection[jobType] = getHandlerInstanceFunction;
     }
 
+    public hasHandler(type: string): type is enumJobType {
+        return Object.hasOwn(this._handlerCollection, type);
+    }
+
     public removeHandler(jobType: enumJobType): void {
         delete this._handlerCollection[jobType];
         delete this._handlerInstances[jobType];
