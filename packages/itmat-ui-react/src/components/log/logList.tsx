@@ -1,5 +1,5 @@
-import { FunctionComponent } from 'react';
-import { List, Progress, Table, Tooltip } from 'antd';
+import { FunctionComponent, useState } from 'react';
+import { Button, List, Progress, Table, Tooltip } from 'antd';
 import { trpc } from '../../utils/trpc';
 import LoadSpinner from '../reusable/loadSpinner';
 import { ISystemConfig, IUserWithoutToken, enumConfigType } from '@itmat-broker/itmat-types';
@@ -37,8 +37,8 @@ export const LogSection: FunctionComponent = () => {
     const getLogs = trpc.log.getLogs.useQuery({ indexRange: [0, 100] });
     const getUsers = trpc.user.getUsers.useQuery({});
     const getSystemConfig = trpc.config.getConfig.useQuery({ configType: enumConfigType.SYSTEMCONFIG, key: null, useDefault: true });
-    const getLogsSummary = trpc.log.getLogsSummary.useQuery();
-    if (getLogs.isLoading || getUsers.isLoading || getSystemConfig.isLoading || getLogsSummary.isLoading) {
+    const [showStatistics, setShowStatistics] = useState(false);
+    if (getLogs.isLoading || getUsers.isLoading || getSystemConfig.isLoading) {
         return <>
             <div className='page_ariane'>Loading...</div>
             <div className='page_content'>
@@ -47,11 +47,12 @@ export const LogSection: FunctionComponent = () => {
         </>;
     }
 
-    if (getLogs.isError || getUsers.isError || getSystemConfig.isError || getLogsSummary.isError) {
+    if (getLogs.isError || getUsers.isError || getSystemConfig.isError) {
         return <>An error occurred.</>;
     }
 
-    return <div className={css.page_container}>
+    const barThreshold = (getSystemConfig.data.properties as ISystemConfig).defaultEventTimeConsumptionBar;
+    return <>
         <List
             header={
                 <div className={css['overview-header']} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -61,8 +62,9 @@ export const LogSection: FunctionComponent = () => {
                             <div>Logs</div>
                         </div>
                     </div>
-                    <div>
-                    </div>
+                    <Button aria-expanded={showStatistics} onClick={() => setShowStatistics(current => !current)}>
+                        {showStatistics ? 'Hide statistics' : 'Show statistics'}
+                    </Button>
                 </div>
             }
         >
@@ -70,17 +72,32 @@ export const LogSection: FunctionComponent = () => {
                 <Table
                     style={{ width: '100%' }}
                     dataSource={getLogs.data}
-                    columns={generateLogColumns(getUsers.data, (getSystemConfig.data.properties as ISystemConfig).defaultEventTimeConsumptionBar)}
+                    columns={generateLogColumns(getUsers.data, barThreshold)}
                 />
             </List.Item>
-        </List><br />
+        </List>
+        {showStatistics && <LogStatistics users={getUsers.data} barThreshold={barThreshold} />}
+    </>;
+};
+
+const LogStatistics: FunctionComponent<{ users: IUserWithoutToken[], barThreshold: number[] }> = ({ users, barThreshold }) => {
+    const getLogsSummary = trpc.log.getLogsSummary.useQuery();
+    if (getLogsSummary.isError) {
+        return <div role="alert">
+            Could not load log statistics. <Button onClick={() => void getLogsSummary.refetch()}>Retry</Button>
+        </div>;
+    }
+    if (getLogsSummary.isLoading) return <LoadSpinner cover={false} />;
+
+    return <>
+        <br />
         <List
             header={
                 <div className={css['overview-header']} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <div className={css['overview-header']} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <div style={{ display: 'flex', alignItems: 'center' }}>
                             <div className={css['overview-icon']}></div>
-                            <div>Statistics</div>
+                            <div>Statistics (last 30 days)</div>
                         </div>
                     </div>
                     <div>
@@ -92,18 +109,18 @@ export const LogSection: FunctionComponent = () => {
                 <Table
                     style={{ width: '100%' }}
                     dataSource={(getLogsSummary.data as LogsSummary).eventStatistics}
-                    columns={generateEventStatisticsColumns((getSystemConfig.data.properties as ISystemConfig).defaultEventTimeConsumptionBar)}
+                    columns={generateEventStatisticsColumns(barThreshold)}
                 />
             </List.Item>
             <List.Item>
                 <Table
                     style={{ width: '100%' }}
                     dataSource={(getLogsSummary.data as LogsSummary).requesterStatistics}
-                    columns={generateRequesterStatisticsColumns((getSystemConfig.data.properties as ISystemConfig).defaultEventTimeConsumptionBar, getUsers.data)}
+                    columns={generateRequesterStatisticsColumns(barThreshold, users)}
                 />
             </List.Item>
         </List>
-    </div>;
+    </>;
 };
 
 const generateEventStatisticsColumns = (barThreshold: number[]) => {
