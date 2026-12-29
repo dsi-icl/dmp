@@ -4,15 +4,19 @@ import { enumJobHistoryStatus, enumJobStatus, IJob, IJobPollerConfig, IJobSchedu
 import { Logger } from './logger';
 
 const CLAIM_DURATION_MS = 5 * 60 * 1000;
+const DEFAULT_POLL_MS = 10_000;
+const DEFAULT_CONCURRENCY = 4;
 
 export class JobPoller {
-    private intervalObj?: NodeJS.Timer;
-    private readonly matchObj: unknown;
+    private intervalObj?: NodeJS.Timeout;
+    private claiming = false;
+    private stopped = false;
+    private readonly pending = new Set<Promise<boolean>>();
 
     private readonly identity: string;
     private readonly jobType?: string;
     private readonly jobCollection: mongodb.Collection<IJob>;
-    private readonly pollingInterval: number;
+    private readonly pollingInterval?: number;
     private readonly action: (document: IJob) => Promise<IJobActionReturn>;
     private readonly jobScheduler: JobScheduler;
     private readonly jobSchedulerConfig: IJobSchedulerConfig;
@@ -21,7 +25,11 @@ export class JobPoller {
         this.identity = config.identity;
         this.jobType = config.jobType;
         this.jobCollection = config.jobCollection;
-        this.pollingInterval = config.pollingInterval;
+        // Node otherwise clamps missing, invalid or overflowing delays to 1 ms.
+        const ms = config.pollingInterval;
+        if (typeof ms === 'number' && ms >= 1 && ms <= 2_147_483_647) {
+            this.pollingInterval = ms;
+        }
         this.action = config.action;
         this.setInterval = this.setInterval.bind(this);
         this.checkForJobs = this.checkForJobs.bind(this);
@@ -35,16 +43,50 @@ export class JobPoller {
     }
 
     public setInterval(): void {
-        this.intervalObj = setInterval(() => {
-            void this.checkForJobs().catch(err => Logger.error(`${this.identity} Error polling jobs: ${err}`));
-        }, this.pollingInterval);
+        if (this.intervalObj || this.stopped) return;
+        this.intervalObj = setInterval(() => this.poll(), this.pollingInterval ?? DEFAULT_POLL_MS);
+        if (!this.pollingInterval) this.poll();
     }
 
-    public async checkForJobs() {
-        const job = await this.jobScheduler.findNextJob();
-        if (!job?.claim) {
-            return;
+    private poll(): void {
+        void this.checkForJobs().catch(err => Logger.error(`${this.identity} Error polling jobs: ${err}`));
+    }
+
+    public async stop(): Promise<void> {
+        this.stopped = true;
+        clearInterval(this.intervalObj);
+        await Promise.allSettled(this.pending);
+    }
+
+    public async checkForJobs(): Promise<void> {
+        if (this.stopped || this.claiming) return;
+        if (!this.pollingInterval && this.pending.size >= DEFAULT_CONCURRENCY) return;
+        const task = this.claimAndRun();
+        this.pending.add(task);
+        let completed;
+        try {
+            completed = await task;
+        } finally {
+            this.pending.delete(task);
         }
+        // A full worker pool couldn't claim ahead. Refill only when a job freed a slot, never on an empty poll.
+        if (completed && this.intervalObj && !this.pollingInterval && this.pending.size === DEFAULT_CONCURRENCY - 1) this.poll();
+    }
+
+    private async claimAndRun(): Promise<boolean> {
+        // Only serialize claims, not actions: slow monitors must not block other AE jobs.
+        this.claiming = true;
+        let job;
+        try {
+            job = await this.jobScheduler.findNextJob(this.jobType);
+        } finally {
+            this.claiming = false;
+        }
+        if (!job?.claim) {
+            return false;
+        }
+        // Only the default mode drains a backlog. Explicit intervals keep their one-claim-per-tick cadence.
+        if (this.intervalObj && !this.pollingInterval) this.poll();
 
         const { jobCollection, jobSchedulerConfig } = this;
         const owner = { '_id': job._id, 'status': enumJobStatus.PENDING, 'claim.id': job.claim.id };
@@ -85,6 +127,7 @@ export class JobPoller {
                     : { time, status: enumJobHistoryStatus.FAILED, errors: [result.error] }
             }
         });
+        return true;
     }
 }
 
@@ -94,9 +137,10 @@ export class JobScheduler {
         this.config = config;
     }
 
-    public async findNextJob() {
+    public async findNextJob(jobType?: string) {
         const now = Date.now();
         const filter: mongodb.Filter<IJob> = {
+            ...(jobType !== undefined ? { type: jobType as IJob['type'] } : {}),
             status: enumJobStatus.PENDING,
             nextExecutionTime: { $lte: now },
             $or: [{ claim: { $exists: false } }, { 'claim.expiresAt': { $lte: now } }]

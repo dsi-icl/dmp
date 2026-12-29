@@ -62,7 +62,7 @@ export interface IJobPollerConfig {
     identity: string; // a string identifying the server; this is just to keep track in mongo
     jobType?: string; // if undefined, matches all jobs
     jobCollection: mongodb.Collection<IJob>; // collection to poll
-    pollingInterval: number; // in ms
+    pollingInterval?: number; // in ms, defaults to 10 seconds
     action: (document: IJob) => Promise<IJobActionReturn>;// gets called every time there is new document,
     jobSchedulerConfig: IJobSchedulerConfig
 }
