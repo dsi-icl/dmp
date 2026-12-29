@@ -1375,6 +1375,52 @@ if (global.hasMinio) {
             expect(await buffer(uploaded)).toEqual(await readFile(filePath));
 
         });
+        test('Files pages only return the requested window and reject invalid page bounds', async () => {
+            await authorisedUser.post('/trpc/data.createStudyField')
+                .send({ studyId: study.id, fieldName: 'Test', fieldId: '1', description: '', dataType: enumDataTypes.FILE });
+            const upload = await authorisedUser.post('/trpc/data.uploadStudyFileData')
+                .field('studyId', study.id).field('fieldId', '1').field('properties', '{}')
+                .attach('file', Buffer.from('abc'), 'study.csv');
+            expect(upload.status).toBe(200);
+            const page = (skip: number, limit: number) => authorisedUser.get('/trpc/data.getStudyFilesPage?input=' +
+                encodeQueryParams({ studyId: study.id, fieldIds: ['1'], skip, limit }));
+            const first = await page(0, 1);
+            expect(first.status).toBe(200);
+            expect(first.body.result.data).toMatchObject({ total: 1, totalSize: 3, files: [{ fileName: 'study.csv' }] });
+            expect(first.body.result.data.files[0]).not.toHaveProperty('uri');
+            expect((await page(1, 1)).body.result.data).toMatchObject({ total: 1, totalSize: 3, files: [] });
+            const replacement = await authorisedUser.post('/trpc/data.uploadStudyFileData')
+                .field('studyId', study.id).field('fieldId', '1').field('properties', '{}')
+                .attach('file', Buffer.from('abcde'), 'study.csv');
+            expect(replacement.status).toBe(200);
+            expect(replacement.body.result.data.id).not.toBe(upload.body.result.data.id);
+            expect((await page(0, 1)).body.result.data).toMatchObject({
+                total: 1, totalSize: 5, files: [{ id: replacement.body.result.data.id, fileName: 'study.csv' }]
+            });
+            for (const [skip, limit] of [[-1, 10], [0, 0], [0, 101], [0, 1.5]]) {
+                expect((await page(skip, limit)).status).toBe(400);
+            }
+        });
+
+        test('Files pages match literal percent signs without logging the search text', async () => {
+            await authorisedUser.post('/trpc/data.createStudyField')
+                .send({ studyId: study.id, fieldName: 'Test', fieldId: '1', description: '', dataType: enumDataTypes.FILE });
+            const upload = await authorisedUser.post('/trpc/data.uploadStudyFileData')
+                .field('studyId', study.id).field('fieldId', '1').field('properties', '{}')
+                .attach('file', Buffer.from('abc'), 'progress 20%.csv');
+            expect(upload.status).toBe(200);
+
+            const params = { studyId: study.id, fieldIds: ['1'], skip: 0, limit: 20 };
+            const response = await authorisedUser.get('/trpc/data.getStudyFilesPage?input=' +
+                encodeQueryParams({ ...params, search: '20%' }));
+            expect(response.status).toBe(200);
+            expect(response.body.result.data).toMatchObject({ total: 1, files: [{ fileName: 'progress 20%.csv' }] });
+            const log = await db.collections.log_collection.findOne({
+                'event': 'data.getStudyFilesPage', 'parameters.studyId': study.id
+            });
+            expect(log?.parameters).toEqual(params);
+        });
+
         test('Upload a study file directly when fields come first', async () => {
             await authorisedUser.post('/trpc/data.createStudyField')
                 .send({ studyId: study.id, fieldName: 'Test', fieldId: '1', description: '', dataType: enumDataTypes.FILE });

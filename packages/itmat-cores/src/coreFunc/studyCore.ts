@@ -7,6 +7,7 @@ import { v4 as uuid } from 'uuid';
 import { FileCore } from './fileCore';
 import { makeGenericResponse } from '../utils';
 import { invalidateStudySummary } from './studySummary';
+import { withFileListWrite } from './fileListCache';
 
 export class StudyCore {
     db: DBType;
@@ -402,14 +403,14 @@ export class StudyCore {
 
 
         // update data
-        const resData = await this.db.collections.data_collection.updateMany({
+        const resData = await withFileListWrite(this.db.collections, studyId, async () => this.db.collections.data_collection.updateMany({
             studyId: studyId,
             dataVersion: null
         }, {
             $set: {
                 dataVersion: newDataVersionId
             }
-        }).finally(async () => invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id));
+        })).finally(async () => invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id));
         // update field
         const resField = await this.db.collections.field_dictionary_collection.updateMany({
             studyId: studyId,

@@ -1,5 +1,7 @@
-import { IField, enumDataTypes, ICategoricalOption, IValueVerifier, IGenericResponse, enumConfigType, defaultSettings, IAST, enumConditionOps, enumFileTypes, enumFileCategories, IFieldProperty, IFile, IData, enumASTNodeTypes, IRole, IStudyConfig, enumCoreErrors, IUserWithoutToken, CoreError, enumDataAtomicPermissions, enumDataTransformationOperation, enumCacheStatus, enumCacheType, FileUpload, enumStudyRoles, enumJobStatus, IDataSetSummary } from '@itmat-broker/itmat-types';
+import { IField, enumDataTypes, ICategoricalOption, IValueVerifier, IGenericResponse, enumConfigType, defaultSettings, IAST, enumConditionOps, enumFileTypes, enumFileCategories, IFieldProperty, IFile, IData, enumASTNodeTypes, IRole, IStudyConfig, enumCoreErrors, IUserWithoutToken, CoreError, enumDataAtomicPermissions, enumDataTransformationOperation, enumCacheStatus, enumCacheType, FileUpload, enumStudyRoles, enumJobStatus, IDataSetSummary, StudyFilesPageInput } from '@itmat-broker/itmat-types';
 import { DataCounts, invalidateStudySummary, scheduleStudySummary, studySummary, summaryId } from './studySummary';
+import { studyFileFilter, studyFilesPage, uploaderNames } from './studyFilesPage';
+import { FileListCache, withFileListWrite } from './fileListCache';
 import { v4 as uuid } from 'uuid';
 import { DBType } from '../database/database';
 import { FileCore } from './fileCore';
@@ -95,6 +97,7 @@ async function runQueryBatches(count: number, query: (index: number) => Promise<
 }
 
 export class DataCore {
+    private readonly fileLists = new FileListCache();
     db: DBType;
     objStore: ObjectStore;
     fileCore: FileCore;
@@ -636,7 +639,8 @@ export class DataCore {
         const response: IGenericResponse[] = [];
         let bulk = this.db.collections.data_collection.initializeUnorderedBulkOp();
         // An unordered bulk can partially succeed even if execute rejects.
-        const flush = async () => bulk.execute().finally(async () => invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id));
+        const flush = async () => withFileListWrite(this.db.collections, studyId, async () => bulk.execute())
+            .finally(async () => invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id));
         const keysThisMillisecond = new Set<string>();
         let createdTime = Date.now();
         let counter = -1; // index of the data
@@ -995,15 +999,33 @@ export class DataCore {
         return files.map(file => file.fileName ?? '');
     }
 
-    private async readStudyFiles(requester: IUserWithoutToken | undefined, studyId: string, options: {
-        selectedFieldIds?: string[];
-        dataVersion?: string | null | Array<string | null>;
-        readable?: boolean;
-        useCache?: boolean;
-        forceUpdate?: boolean;
-        namesOnly?: boolean;
-    }) {
-        const { selectedFieldIds, dataVersion, readable, useCache, forceUpdate, namesOnly } = options;
+    public async getStudyFilesPage(requester: IUserWithoutToken | undefined, input: StudyFilesPageInput) {
+        const { skip, limit, ...query } = input;
+        query.fieldIds = [...new Set(query.fieldIds)];
+        const resolve = async () => {
+            const scope = await this.studyFileScope(requester, input.studyId, query.fieldIds);
+            const fields = await scope.readFields();
+            // MongoDB $group does not guarantee dictionary order.
+            fields.sort((a, b) => a.fieldId < b.fieldId ? -1 : a.fieldId > b.fieldId ? 1 : 0);
+            const key = JSON.stringify([
+                scope.requester.id, scope.roles, query, scope.versions, fields, scope.revision
+            ]);
+            return { key, writers: scope.writers, references: async () => scope.references(fields) };
+        };
+        // Recheck access even on uncached reads and statistics. Retry a changed scope only once.
+        let scope = await resolve();
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const cacheKey = scope.writers || input.statistics ? undefined : scope.key;
+            const page = await studyFilesPage(this.db.collections, scope.references, input, runQueryBatches, this.fileLists, cacheKey);
+            const current = await resolve();
+            if (scope.key === current.key) return page;
+            scope = current;
+        }
+        throw new CoreError(enumCoreErrors.DATABASE_ERROR, 'Study files changed while loading. Please retry.', 'CONFLICT');
+    }
+
+    private async studyFileScope(requester: IUserWithoutToken | undefined, studyId: string,
+        selectedFieldIds?: string[], dataVersion?: string | null | (string | null)[], useCache?: boolean) {
         if (!requester) {
             throw new CoreError(
                 enumCoreErrors.NOT_LOGGED_IN,
@@ -1021,36 +1043,49 @@ export class DataCore {
             );
         }
 
-        const study = await this.requireStudy(studyId, dataVersion === undefined ? versionProjection : existenceProjection);
-
+        const study = await this.requireStudy(studyId, dataVersion === undefined ? {
+            ...versionProjection, 'metadata.fileListRevision': 1, 'metadata.fileListWriters': 1
+        } : existenceProjection);
         await this.requireStudyConfig(studyId);
 
-        const readFiles = async () => {
-            let availableDataVersions: Array<string | null> = [];
-            if (dataVersion === null) {
-                availableDataVersions.push(null);
-            } else if (typeof dataVersion === 'string') {
-                availableDataVersions.push(dataVersion);
-            } else if (Array.isArray(dataVersion)) {
-                availableDataVersions.push(...dataVersion);
-            } else {
-                availableDataVersions = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
-                availableDataVersions.push(null);
-            }
-            const fields = await this.readQueryFields(roles, studyId, availableDataVersions, selectedFieldIds, 'files');
+        const versions: Array<string | null> = dataVersion === undefined
+            ? [...(study.currentDataVersion === -1 ? [] : study.dataVersions.slice(0, study.currentDataVersion + 1)).map(version => version.id), null]
+            : Array.isArray(dataVersion) ? dataVersion : [dataVersion];
+        const readFields = async () => this.readQueryFields(roles, studyId, versions, selectedFieldIds, 'files');
+        const references = async (selected?: QueryField[]) => {
+            const fields = selected ?? await readFields();
             const fileFieldIds = new Set(fields.map(field => field.fieldId));
             const fieldIds = selectedFieldIds ? selectedFieldIds.filter(id => fileFieldIds.has(id)) : [...fileFieldIds];
             if (fieldIds.length === 0) {
                 return [];
             }
-            const fileDataRecords = await this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields, mode: 'fileReferences' });
+            return this.readDataByRoles(requester, roles, studyId, versions, fieldIds, { fields, mode: 'fileReferences' });
+        };
+        return {
+            roles, references, requester, versions, readFields,
+            revision: study.metadata?.['fileListRevision'], writers: study.metadata?.['fileListWriters']
+        };
+    }
+
+    private async readStudyFiles(user: IUserWithoutToken | undefined, studyId: string, options: {
+        selectedFieldIds?: string[];
+        dataVersion?: string | null | Array<string | null>;
+        readable?: boolean;
+        useCache?: boolean;
+        forceUpdate?: boolean;
+        namesOnly?: boolean;
+    }) {
+        const { selectedFieldIds, dataVersion, readable, useCache, forceUpdate, namesOnly } = options;
+        const { roles, references, requester } = await this.studyFileScope(user, studyId, selectedFieldIds, dataVersion, useCache);
+        const readFiles = async () => {
+            const fileDataRecords = await references();
             const batchSize = 10000;
             const batches: Partial<IFile>[][] = [];
             await runQueryBatches(Math.ceil(fileDataRecords.length / batchSize), async index => {
                 const i = index * batchSize;
                 const batchIds = fileDataRecords.slice(i, i + batchSize).map(el => String(el.value));
                 // Ask for one more than the maximum number of unique IDs so MongoDB can exhaust the cursor in the first reply.
-                batches[index] = await this.db.collections.files_collection.find({ id: { $in: batchIds } }, { allowDiskUse: true, batchSize: batchIds.length + 1 })
+                batches[index] = await this.db.collections.files_collection.find(studyFileFilter(studyId, batchIds), { allowDiskUse: true, batchSize: batchIds.length + 1 })
                     .project<Partial<IFile>>(namesOnly ? { _id: 0, fileName: 1 } : {
                         '_id': 0,
                         'fileType': 0,
@@ -1063,17 +1098,7 @@ export class DataCore {
             const files = batches.length === 1 ? batches[0] : batches.flat();
             if (!readable) return files;
 
-            const uploaderIds = new Set<string>();
-            for (const file of files) {
-                if (file.life?.createdUser) uploaderIds.add(file.life.createdUser);
-            }
-            if (!uploaderIds.size) return files;
-
-            const users = await this.db.collections.users_collection.find(
-                { id: { $in: [...uploaderIds] } },
-                { projection: { _id: 0, id: 1, firstname: 1, lastname: 1 } }
-            ).toArray();
-            const names = new Map(users.map(user => [user.id, `${user.firstname} ${user.lastname}`]));
+            const names = await uploaderNames(this.db.collections, files);
             for (const file of files) {
                 if (file.life) {
                     file.life.createdUser = names.get(file.life.createdUser) ?? file.life.createdUser;
@@ -1085,6 +1110,8 @@ export class DataCore {
         if (useCache) {
             const hash = this.utilsCore.computeHash({
                 query: 'getStudyFiles',
+                // Do not reuse older, unscoped objects or another reader's creator exceptions.
+                requesterId: requester.id, dataVersion, readable,
                 studyId: studyId,
                 roles: roles,
                 fieldIds: selectedFieldIds
@@ -1320,7 +1347,7 @@ export class DataCore {
         await this.requireStudy(studyId, existenceProjection);
 
         await this.permissionCore.checkFieldOrDataPermission(requester, studyId, { fieldId: fieldId, properties: properties }, enumDataAtomicPermissions.DELETE);
-        await this.db.collections.data_collection.insertOne({
+        await withFileListWrite(this.db.collections, studyId, async () => this.db.collections.data_collection.insertOne({
             id: uuid(),
             studyId: studyId,
             fieldId: fieldId,
@@ -1334,7 +1361,7 @@ export class DataCore {
                 deletedUser: requester.id
             },
             metadata: {}
-        });
+        }));
         await invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id);
         return makeGenericResponse(undefined, undefined, undefined, 'Data deleted.');
     }

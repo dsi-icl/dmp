@@ -114,7 +114,7 @@ export async function studySummary(collections: IDatabaseCollectionConfig, study
             {
                 $match: {
                     'parameters.studyId': studyId,
-                    'event': { $in: ['GET_DATA_RECORDS', 'GET_STUDY_FIELDS', 'GET_STUDY', 'data.getStudyFields', 'data.getStudyData', 'data.getStudyDataLatest', 'data.getStudyFiles'] }
+                    'event': { $in: ['GET_DATA_RECORDS', 'GET_STUDY_FIELDS', 'GET_STUDY', 'data.getStudyFields', 'data.getStudyData', 'data.getStudyDataLatest', 'data.getStudyFiles', 'data.getStudyFilesPage'] }
                 }
             },
             {

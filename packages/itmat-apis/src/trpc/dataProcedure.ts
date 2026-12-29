@@ -1,4 +1,4 @@
-import { FileUploadSchema, IAST, enumASTNodeTypes, enumConditionOps, enumDataTransformationOperation, enumDataTypes, enumMathOps } from '@itmat-broker/itmat-types';
+import { FileUploadSchema, StudyFilesPageSchema, IAST, enumASTNodeTypes, enumConditionOps, enumDataTransformationOperation, enumDataTypes, enumMathOps } from '@itmat-broker/itmat-types';
 import { z } from 'zod';
 import { TRPCBaseProcedure, TRPCRouter } from './trpc';
 import { DataCore } from '@itmat-broker/itmat-cores';
@@ -306,6 +306,10 @@ export class DataRouter {
                     opts.input.forceUpdate
                 );
             }),
+
+            getStudyFilesPage: this.baseProcedure.input(StudyFilesPageSchema).query(async ({ ctx, input }) =>
+                this.dataCore.getStudyFilesPage(ctx.req.user, input)
+            ),
 
             /**
              * Delete a file from a study.
