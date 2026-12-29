@@ -27,16 +27,27 @@ class ITMATJobExecutorRunner extends Runner {
     }
 
     private async startPolling(): Promise<Router> {
-        await db.connect(this.config.database, MongoClient);
-        await objStore.connect(this.config.objectStore);
-        const router = new Router();
         const jobDispatcher = new JobDispatcher();
         jobDispatcher.registerJobType(enumJobType.DMPAPI, APIHandler.getInstance.bind(APIHandler));
         jobDispatcher.registerJobType(enumJobType.LXD, LXDJobHandler.getInstance.bind(LXDJobHandler));
         jobDispatcher.registerJobType(enumJobType.LXD_MONITOR, LXDMonitorHandler.getInstance.bind(LXDMonitorHandler));
 
+        const types = process.env['DMP_JOB_TYPES']?.split(',').map(type => type.trim());
+        if (types && !types.every(type => jobDispatcher.hasHandler(type))) {
+            throw new Error('DMP_JOB_TYPES must list registered job types separated by commas');
+        }
+        const limit = process.env['DMP_JOB_CONCURRENCY']?.trim();
+        if (limit !== undefined && (!/^[1-9]\d*$/.test(limit) || !Number.isSafeInteger(Number(limit)))) {
+            throw new Error('DMP_JOB_CONCURRENCY must be a positive integer');
+        }
+
+        await db.connect(this.config.database, MongoClient);
+        await objStore.connect(this.config.objectStore);
+        const router = new Router();
         this.poller = new JobPoller({
             identity: uuid(),
+            jobType: types,
+            maxConcurrency: limit === undefined ? undefined : Number(limit),
             jobCollection: db.collections.jobs_collection,
             pollingInterval: this.config.pollingInterval,
             action: jobDispatcher.dispatch.bind(jobDispatcher),

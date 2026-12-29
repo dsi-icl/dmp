@@ -60,7 +60,8 @@ export interface IExecutor {
 // Job Executor
 export interface IJobPollerConfig {
     identity: string; // a string identifying the server; this is just to keep track in mongo
-    jobType?: string; // if undefined, matches all jobs
+    jobType?: string | readonly enumJobType[]; // if undefined, matches all jobs
+    maxConcurrency?: number; // total across all selected types, including result writes
     jobCollection: mongodb.Collection<IJob>; // collection to poll
     pollingInterval?: number; // in ms, defaults to 10 seconds
     action: (document: IJob) => Promise<IJobActionReturn>;// gets called every time there is new document,

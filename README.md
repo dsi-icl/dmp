@@ -22,12 +22,31 @@ docker run -d --name dmp-executor --network dmp --restart always \
 
 - `server` serves the UI, API and WebSockets without polling jobs. Queued jobs wait if the executor is offline.
 - `executor` polls the project's existing jobs collection without opening an HTTP listener. Set CPU and memory limits per container as needed; MongoDB load is still shared.
-- Other values fail startup. For migration, stop the combined container before starting the pair. To roll back, stop both split containers and restart the original command. Allow enough stop time for in-flight jobs (for example, `docker stop -t 300 dmp-executor`); forced termination cannot guarantee completion. Start with one executor per project.
+- Other values fail startup. For migration, stop the combined container before starting the pair. To roll back, stop the split containers and restart the original command. Allow enough stop time for in-flight jobs (for example, `docker stop -t 300 dmp-executor`); forced termination cannot guarantee completion.
+
+#### Optional worker policy
+
+With no extra settings, one executor handles the entire queue as before. The following variables
+apply to the executor in `all` and `executor` modes, not to `server`:
+
+- `DMP_JOB_TYPES`: comma-separated list of registered types (`LXD`, `LXD_MONITOR`, `DMPAPI`). Omit for no filter. Unassigned jobs stay queued.
+- `DMP_JOB_CONCURRENCY`: positive integer limiting in-flight jobs **in total per executor**, including result writes. With a valid `pollingInterval`, the executor still attempts at most one claim per tick, with no concurrency cap unless set. Otherwise it fills available slots (default: 4) and polls every 10 seconds when idle.
+
+Empty or unknown types and invalid limits fail startup. To keep slow monitors from occupying
+operation slots, replace the single executor above with workers using these respective Docker flags:
+
+```sh
+-e DMP_ROLE=executor -e DMP_JOB_TYPES=LXD_MONITOR -e DMP_JOB_CONCURRENCY=1
+-e DMP_ROLE=executor -e DMP_JOB_TYPES=LXD,DMPAPI -e DMP_JOB_CONCURRENCY=2
+```
+
+Use distinct container names, assign each required type to one worker, and stop the unfiltered
+executor first. For AE, cover both `LXD` and `LXD_MONITOR`. Avoid overlapping replicas.
 
 To smoke-test both modes locally, run `node scripts/test-docker-roles.cjs dmp:release` with Docker access.
 The script uses the local image and the two fixture images pinned in the script (pull those first).
 It creates an internal network, temporary MongoDB and MinIO, and removes the test containers on exit.
-It does not use a deployed configuration or a live LXD cluster.
+It also checks worker isolation and concurrency using an HTTP stub, not a live LXD cluster.
 
 ## Local development
 
