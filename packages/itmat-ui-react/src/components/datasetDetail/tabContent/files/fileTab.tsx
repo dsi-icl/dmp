@@ -274,7 +274,7 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
     const [input, setInput] = useState('');
     const [search, setSearch] = useState('');
     const [page, setPage] = useState(1);
-    const [limit, setLimit] = useState(10);
+    const [limit, setLimit] = useState(20);
     const [sort, setSort] = useState<{ key: string; descending: boolean }>();
     const [isModalOn, setIsModalOn] = useState(false);
 
