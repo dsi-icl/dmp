@@ -5,8 +5,10 @@ import type { IDatabaseCollectionConfig } from '../database/database';
 // batch, before mutating references, and bypass the cache while any writer runs.
 // A lost writer or failed cleanup leaves the study on the uncached path.
 export async function withFileListWrite<T>(db: IDatabaseCollectionConfig, studyId: string, write: () => Promise<T>) {
+    if (typeof studyId !== 'string' || !studyId) throw new Error('Invalid study ID.');
     const studies = db.studies_collection;
-    const started = await studies.updateOne({ 'id': studyId, 'life.deletedTime': null }, {
+    const id = { $eq: studyId };
+    const started = await studies.updateOne({ 'id': id, 'life.deletedTime': null }, {
         $inc: { 'metadata.fileListRevision': 1, 'metadata.fileListWriters': 1 }
     });
     if (!started.matchedCount) throw new Error('Cannot mark study file list as changing.');
@@ -14,13 +16,14 @@ export async function withFileListWrite<T>(db: IDatabaseCollectionConfig, studyI
         return await write();
     } finally {
         // A failed cleanup must not cause a committed upload to be retried.
-        await studies.updateOne({ id: studyId }, { $inc: { 'metadata.fileListWriters': -1 } })
+        await studies.updateOne({ id }, { $inc: { 'metadata.fileListWriters': -1 } })
             .catch(error => Logger.error(`Could not clear file list writer for ${studyId}: ${error}`));
     }
 }
 
 export type FileList = {
     ids: string[];
+    pending?: string[];
     totalSize: number;
     // A search may start matching a previously unmatched uploader after a rename.
     uploaders?: Map<string, string>;
@@ -49,6 +52,7 @@ export class FileListCache {
         // Budget both the key and the retained strings, not just the number of queries.
         let bytes = 256 + key.length * 2;
         for (const id of list.ids) bytes += 48 + id.length * 2;
+        for (const id of list.pending ?? []) bytes += 48 + id.length * 2;
         list.uploaders?.forEach((name, id) => { bytes += 128 + (id.length + name.length) * 2; });
         if (bytes > maxBytes) return;
         const previous = this.entries.get(key);

@@ -1402,6 +1402,25 @@ if (global.hasMinio) {
             }
         });
 
+        test('Files pages match literal percent signs without logging the search text', async () => {
+            await authorisedUser.post('/trpc/data.createStudyField')
+                .send({ studyId: study.id, fieldName: 'Test', fieldId: '1', description: '', dataType: enumDataTypes.FILE });
+            const upload = await authorisedUser.post('/trpc/data.uploadStudyFileData')
+                .field('studyId', study.id).field('fieldId', '1').field('properties', '{}')
+                .attach('file', Buffer.from('abc'), 'progress 20%.csv');
+            expect(upload.status).toBe(200);
+
+            const params = { studyId: study.id, fieldIds: ['1'], skip: 0, limit: 20 };
+            const response = await authorisedUser.get('/trpc/data.getStudyFilesPage?input=' +
+                encodeQueryParams({ ...params, search: '20%' }));
+            expect(response.status).toBe(200);
+            expect(response.body.result.data).toMatchObject({ total: 1, files: [{ fileName: 'progress 20%.csv' }] });
+            const log = await db.collections.log_collection.findOne({
+                'event': 'data.getStudyFilesPage', 'parameters.studyId': study.id
+            });
+            expect(log?.parameters).toEqual(params);
+        });
+
         test('Upload a study file directly when fields come first', async () => {
             await authorisedUser.post('/trpc/data.createStudyField')
                 .send({ studyId: study.id, fieldName: 'Test', fieldId: '1', description: '', dataType: enumDataTypes.FILE });

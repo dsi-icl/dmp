@@ -1,10 +1,15 @@
-import { IFile, StudyFilesPageInput } from '@itmat-broker/itmat-types';
+import { enumFileCategories, IFile, StudyFilesPageInput } from '@itmat-broker/itmat-types';
 import type { IDatabaseCollectionConfig } from '../database/database';
 import type { FileList, FileListCache } from './fileListCache';
 import dayjs from 'dayjs';
 
 type FileRow = Partial<IFile>;
 type RunBatches = (count: number, query: (index: number) => Promise<void>) => Promise<void>;
+
+export function studyFileFilter(studyId: string, ids: string[]) {
+    // Older study uploads used a top-level deletion timestamp.
+    return { 'id': { $in: ids }, 'studyId': { $eq: studyId }, 'fileCategory': enumFileCategories.STUDY_DATA_FILE, 'life.deletedTime': null, 'deleted': null };
+}
 
 export async function uploaderNames(db: IDatabaseCollectionConfig, files: FileRow[]) {
     const ids = new Set<string>();
@@ -34,12 +39,15 @@ function sortValue(file: FileRow, input: StudyFilesPageInput, dateFormat?: Intl.
             if (!value) return 'NA';
             // Calendar dates (including YYYYMMDD) have no offset. Instants follow the viewer's time zone.
             const text = String(value);
-            if ((typeof value === 'number' && !/^\d{8}$/.test(text)) || /T.*(Z|[+-]\d\d:?\d\d)$/i.test(text)) {
+            if ((typeof value === 'number' && !/^\d{8}$/.test(text)) || /[T ]\d\d:\d\d.*(Z|[+-]\d\d:?\d\d)$/i.test(text)) {
                 const date = new Date(typeof value === 'number' ? value : text);
                 return Number.isNaN(date.valueOf()) ? 'NA' : dateFormat.format(date);
             }
             const date = dayjs(text);
-            return date.isValid() ? date.format('YYYY-MM-DD') : 'NA';
+            if (date.isValid()) return date.format('YYYY-MM-DD');
+            // Same day-first fallbacks as tableColumnRender.
+            const parts = /^(\d{2})[-/](\d{2})[-/](\d{4})$/.exec(text);
+            return parts ? [parts[3], parts[2], parts[1]].join('-') : 'NA';
         }
         default: return file.life?.createdTime ?? 0;
     }
@@ -48,7 +56,7 @@ function sortValue(file: FileRow, input: StudyFilesPageInput, dateFormat?: Intl.
 export async function studyFilesPage(db: IDatabaseCollectionConfig, references: () => Promise<{ value: unknown }[]>,
     input: StudyFilesPageInput, runBatches: RunBatches, cache: FileListCache, key?: string) {
     const cached = key && cache.get(key);
-    if (cached) {
+    if (cached && (!cached.pending || !await db.files_collection.findOne(studyFileFilter(input.studyId, cached.pending), { projection: { _id: 1 } }))) {
         const previous = cached.uploaders;
         const current = previous && await namesForIds(db, [...previous.keys()]);
         if (!previous || ![...previous].some(([id, name]) => current?.get(id) !== name)) {
@@ -70,7 +78,7 @@ export async function studyFilesPage(db: IDatabaseCollectionConfig, references: 
     const batchSize = 10000;
     await runBatches(Math.ceil(ids.length / batchSize), async i => {
         const batch = ids.slice(i * batchSize, (i + 1) * batchSize);
-        batches[i] = await db.files_collection.find({ id: { $in: batch } }, { projection, batchSize: batch.length + 1 }).toArray();
+        batches[i] = await db.files_collection.find(studyFileFilter(input.studyId, batch), { projection, batchSize: batch.length + 1 }).toArray();
     });
     const rows = batches.flat();
     const names = keyword || statistics ? await uploaderNames(db, rows) : undefined;
@@ -103,10 +111,17 @@ export async function studyFilesPage(db: IDatabaseCollectionConfig, references: 
     const direction = (input.descending ?? (!sortBy || sortBy === 'uploadedTime')) ? -1 : 1;
     matches.sort((a, b) => a.value < b.value ? -direction : a.value > b.value ? direction :
         b.time - a.time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const list = { ids: matches.map(match => match.id), totalSize, uploaders: names };
+    const list: FileList = { ids: matches.map(match => match.id), totalSize, uploaders: names };
     const { files, expected } = await hydrate(db, list, input);
-    // REST uploads can publish the reference just before the file document.
-    if (key && rows.length === ids.length && files.length === expected) cache.set(key, list);
+    // REST uploads may publish a reference first. Recheck unresolved IDs on hits,
+    // but never issue an unbounded query for a large batch of missing documents.
+    if (key && files.length === expected && ids.length - rows.length <= batchSize) {
+        if (rows.length !== ids.length) {
+            const resolved = new Set(rows.map(row => row.id));
+            list.pending = ids.filter(id => !resolved.has(id));
+        }
+        cache.set(key, list);
+    }
     return {
         files, total: matches.length, totalSize,
         byMonth: Array.from(months, ([x, y]) => ({ x, y })).sort((a, b) => a.x.localeCompare(b.x)),
@@ -114,9 +129,9 @@ export async function studyFilesPage(db: IDatabaseCollectionConfig, references: 
     };
 }
 
-async function hydrate(db: IDatabaseCollectionConfig, list: FileList, { skip, limit }: StudyFilesPageInput) {
+async function hydrate(db: IDatabaseCollectionConfig, list: FileList, { studyId, skip, limit }: StudyFilesPageInput) {
     const pageIds = list.ids.slice(skip, skip + limit);
-    const page = pageIds.length ? await db.files_collection.find({ id: { $in: pageIds } }, {
+    const page = pageIds.length ? await db.files_collection.find(studyFileFilter(studyId, pageIds), {
         projection: { '_id': 0, 'id': 1, 'fileName': 1, 'fileSize': 1, 'hash': 1, 'properties': 1, 'life.createdTime': 1, 'life.createdUser': 1 }
     }).toArray() : [];
     const pageNames = list.uploaders ?? await uploaderNames(db, page);

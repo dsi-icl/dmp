@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import { MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ObjectStore } from '@itmat-broker/itmat-commons';
-import { enumCacheStatus, enumConfigType, enumDataTypes, IUserWithoutToken } from '@itmat-broker/itmat-types';
+import { enumCacheStatus, enumConfigType, enumDataTypes, enumFileCategories, IUserWithoutToken } from '@itmat-broker/itmat-types';
 import { DataCore } from '../src/coreFunc/dataCore';
 import { FileListCache, withFileListWrite } from '../src/coreFunc/fileListCache';
 import { FileCore } from '../src/coreFunc/fileCore';
@@ -16,6 +16,7 @@ let server: MongoMemoryServer;
 let client: MongoClient;
 let core: DataCore;
 const requester = { id: 'reader' } as IUserWithoutToken;
+const studyFile = { studyId: 'study', fileCategory: enumFileCategories.STUDY_DATA_FILE };
 const reads: string[] = [];
 const fileReferences: unknown[] = [];
 const fileFields: unknown[] = [];
@@ -56,7 +57,7 @@ beforeAll(async () => {
         const dataType = fieldId === 'visibleNumber' ? enumDataTypes.INTEGER : enumDataTypes.FILE;
         await database.collection('fields').insertOne({ studyId, fieldId, dataVersion, dataType, life });
         await database.collection('data').insertOne({ studyId, fieldId, dataVersion, value: id, life });
-        await database.collection('files').insertOne({ id, life: { ...life, createdUser } });
+        await database.collection('files').insertOne({ ...studyFile, id, life: { ...life, createdUser } });
     }
     await database.collection('users').insertMany([
         { id: 'owner', firstname: 'File', lastname: 'Owner' },
@@ -89,14 +90,26 @@ afterAll(async () => {
     await server?.stop();
 });
 
-test('still hits a file cache entry keyed by the complete roles', async () => {
+test('rejects missing or non-string study IDs before marking a writer', async () => {
+    const write = jest.fn();
+    for (const invalid of ['', null, { id: 'study' }]) {
+        await expect(withFileListWrite(core.db.collections, invalid as string, write)).rejects.toThrow('Invalid study ID');
+    }
+    expect(write).not.toHaveBeenCalled();
+    expect(await client.db().collection('studies').findOne({ id: 'study' })).not.toHaveProperty('metadata');
+});
+
+test('only reuses full-list entries scoped by requester, roles, version and format', async () => {
     const roles = await core.permissionCore.getRolesOfUser(requester, requester.id, 'study');
-    const keyHash = core.utilsCore.computeHash({ query: 'getStudyFiles', studyId: 'study', roles, fieldIds: ['visible'] });
+    const key = { query: 'getStudyFiles', studyId: 'study', roles, fieldIds: ['visible'] };
+    const keyHash = core.utilsCore.computeHash({ ...key, requesterId: requester.id, dataVersion: null, readable: false });
+    await client.db().collection('cache').insertOne({ keyHash: core.utilsCore.computeHash(key), uri: 'old', status: enumCacheStatus.INUSE });
     await client.db().collection('cache').insertOne({ keyHash, uri: 'existing', status: enumCacheStatus.INUSE });
     const download = jest.spyOn(core.objStore, 'downloadFile').mockResolvedValue(Readable.from(['{"files":[{"id":"cached"}]}']));
     try {
         expect(await core.getStudyFiles(requester, 'study', ['visible'], null, false, true)).toEqual([{ id: 'cached' }]);
         expect(download).toHaveBeenCalledWith('cache', 'existing');
+        expect(download).toHaveBeenCalledTimes(1);
         expect(reads).not.toContain('data');
     } finally {
         download.mockRestore();
@@ -197,7 +210,7 @@ test('returns only the latest live file reference per property group', async () 
         { ...field, properties: { visit: 2 }, value: 'removed', life },
         { ...field, properties: { visit: 2 }, value: null, life: { ...life, createdTime: 2, deletedTime: 2 } }
     ]);
-    await db.collection('files').insertMany(['old', 'current', 'removed'].map(id => ({ id, life })));
+    await db.collection('files').insertMany(['old', 'current', 'removed'].map(id => ({ ...studyFile, id, life })));
 
     const files = await core.getStudyFiles(requester, 'study', [field.fieldId], 'v2');
     expect(fileFields).toEqual([{ fieldId: field.fieldId, properties: [{ name: 'visit' }] }]);
@@ -271,10 +284,10 @@ describe('study file pages', () => {
         ]);
         const recent = { ...life, createdTime: Date.UTC(2025, 1, 1, 1) };
         await db.collection('files').insertMany([
-            { id: 'b', fileName: 'Alpha.csv', fileSize: 32, life: { ...recent, createdUser: 'missing' }, properties: { code: 'Gamma', visitDate: 20250201 } },
-            { id: 'a', fileName: 'z[1].csv', fileSize: 11, life: recent, properties: { code: 'Beta', visitDate: '2025-02-02' } },
-            { id: 'c', fileName: 'middle.csv', fileSize: 23, life: { ...life, createdTime: Date.UTC(2025, 0, 3) }, properties: { code: 'alpha', visitDate: recent.createdTime } },
-            ...['private', 'superseded', 'deleted', 'future'].map(id => ({ id, fileName: id, fileSize: 99, life }))
+            { ...studyFile, id: 'b', fileName: 'Alpha.csv', fileSize: 32, life: { ...recent, createdUser: 'missing' }, properties: { code: 'Gamma', visitDate: 20250201, localDate: '31/01/2025' } },
+            { ...studyFile, id: 'a', fileName: 'z[1].csv', fileSize: 11, life: recent, properties: { code: 'Beta', visitDate: '2025-02-02', localDate: '2025-02-01' } },
+            { ...studyFile, id: 'c', fileName: 'middle.csv', fileSize: 23, life: { ...life, createdTime: Date.UTC(2025, 0, 3) }, properties: { code: 'alpha', visitDate: recent.createdTime, localDate: '2025-02-01 01:00:00+00:00' } },
+            ...['private', 'superseded', 'deleted', 'future'].map(id => ({ ...studyFile, id, fileName: id, fileSize: 99, life }))
         ]);
     });
 
@@ -317,15 +330,15 @@ describe('study file pages', () => {
         }
     });
 
-    test('does not return a cached page if permission is revoked mid-request', async () => {
-        await core.getStudyFilesPage(reader, input);
+    test.each([false, true])('checks access again before returning a page (statistics: %s)', async statistics => {
+        await core.getStudyFilesPage(reader, { ...input, statistics });
         const roles = await core.permissionCore.getDataRoles(reader, input.studyId);
         const access = jest.spyOn(core.permissionCore, 'getDataRoles')
             .mockResolvedValueOnce(roles).mockResolvedValueOnce([]);
         try {
             reads.length = 0;
-            await expect(core.getStudyFilesPage(reader, input)).rejects.toThrow('NO_PERMISSION_ERROR');
-            expect(reads).not.toContain('data');
+            await expect(core.getStudyFilesPage(reader, { ...input, statistics })).rejects.toThrow('NO_PERMISSION_ERROR');
+            expect(reads.includes('data')).toBe(statistics);
         } finally {
             access.mockRestore();
         }
@@ -352,14 +365,42 @@ describe('study file pages', () => {
         }
     });
 
-    test('does not cache an incomplete REST upload before the file document exists', async () => {
+    test('keeps foreign, non-data and deleted files out of pages, totals, statistics and listings', async () => {
+        const db = client.db();
+        const ids = ['foreign', 'profile', 'removed-file', 'legacy-removed'];
+        const base = { ...studyFile, fileName: 'excluded.csv', fileSize: 50 };
+        try {
+            await db.collection('data').insertMany(ids.map((value, i) => ({
+                studyId: input.studyId, fieldId: 'visits', dataVersion: null, value,
+                properties: { site: 'A', visit: 200 + i }, life: { createdTime: 1, deletedTime: null }
+            })));
+            await db.collection('files').insertMany([
+                { ...base, id: ids[0], studyId: 'other' },
+                { ...base, id: ids[1], fileCategory: enumFileCategories.PROFILE_FILE },
+                { ...base, id: ids[2], life: { deletedTime: 1 } },
+                { ...base, id: ids[3], deleted: 1 }
+            ]);
+            const request = { ...input, search: 'excluded' };
+            expect(await core.getStudyFilesPage(reader, request)).toMatchObject({ total: 0, totalSize: 0, files: [] });
+            expect(await core.getStudyFilesPage(reader, { ...request, statistics: true })).toMatchObject({ total: 0, byUser: [], byMonth: [] });
+            expect(await core.getStudyFileNames(reader, input.studyId)).not.toContain('excluded.csv');
+        } finally {
+            await db.collection('data').deleteMany({ value: { $in: ids } });
+            await db.collection('files').deleteMany({ id: { $in: ids } });
+        }
+    });
+
+    test('rechecks missing references without reranking until an upload completes', async () => {
         const db = client.db();
         const ref = { studyId: input.studyId, fieldId: 'visits', value: 'pending-file', properties: { site: 'A', visit: 100 }, life: { createdTime: 1 } };
         const query = { ...input, search: 'incomplete' };
         try {
             await db.collection('data').insertOne(ref);
             expect((await core.getStudyFilesPage(reader, query)).total).toBe(0);
-            await db.collection('files').insertOne({ id: ref.value, fileName: 'incomplete', fileSize: 20 });
+            reads.length = 0;
+            expect((await core.getStudyFilesPage(reader, query)).total).toBe(0);
+            expect(reads).not.toContain('data');
+            await db.collection('files').insertOne({ ...studyFile, id: ref.value, fileName: 'incomplete', fileSize: 20 });
             expect(await core.getStudyFilesPage(reader, query)).toMatchObject({ total: 1, totalSize: 20 });
         } finally {
             await db.collection('data').deleteOne({ value: ref.value });
@@ -425,6 +466,10 @@ describe('study file pages', () => {
             ...input, limit: 3, sortBy: 'property', property: 'visitDate', propertyType: 'TIME', timeZone: 'America/New_York'
         });
         expect(page.files.map(file => file.id)).toEqual(['c', 'b', 'a']);
+        const mixed = await core.getStudyFilesPage(reader, {
+            ...input, limit: 3, sortBy: 'property', property: 'localDate', propertyType: 'TIME', timeZone: 'America/New_York'
+        });
+        expect(mixed.files.map(file => file.id)).toEqual(['b', 'c', 'a']);
     });
 
     test('computes statistics over all uploader matches in the requested time zone, not just the returned row', async () => {
