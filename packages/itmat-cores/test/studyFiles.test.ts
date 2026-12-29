@@ -299,6 +299,30 @@ describe('study file pages', () => {
         await expect(core.getStudyFilesPage({ ...reader, id: 'other' }, input)).rejects.toThrow();
     });
 
+    test('ranks the second batch before slicing the first page and reuses that order', async () => {
+        const { data_collection: data, files_collection: files } = core.db.collections;
+        const references = Array.from({ length: 10001 }, (_, i) => ({ fieldId: 'visits', value: String(i) }));
+        const aggregate = jest.spyOn(data, 'aggregate').mockReturnValue({
+            toArray: async () => references
+        } as unknown as ReturnType<typeof data.aggregate>);
+        const find = jest.spyOn(files, 'find').mockImplementation(filter => {
+            const ids = (filter as { id: { $in: string[] } }).id.$in;
+            return { toArray: async () => ids.map(id => ({ ...studyFile, id, fileSize: Number(id) })) } as unknown as ReturnType<typeof files.find>;
+        });
+        try {
+            const query = { ...input, fieldIds: ['visits', 'visits'], sortBy: 'fileSize' as const, descending: true };
+            expect(await core.getStudyFilesPage(reader, query)).toMatchObject({
+                total: 10001, totalSize: 50005000, files: [{ id: '10000' }]
+            });
+            expect(await core.getStudyFilesPage(reader, { ...query, fieldIds: ['visits'], skip: 1 })).toMatchObject({ files: [{ id: '9999' }] });
+            expect(aggregate).toHaveBeenCalledTimes(1);
+            expect(find).toHaveBeenCalledTimes(4);
+        } finally {
+            find.mockRestore();
+            aggregate.mockRestore();
+        }
+    });
+
     test('reuses the global ranking across page sizes but always checks access', async () => {
         const request = { ...input, sortBy: 'fileSize' as const };
         await core.getStudyFilesPage(reader, request);

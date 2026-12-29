@@ -18,7 +18,8 @@ const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 function retryFileQuery(attempt: number, error: { data?: { httpStatus?: number } | null }) {
     const status = error.data?.httpStatus;
-    return attempt < 3 && status !== 400 && status !== 401 && status !== 403;
+    // The server already retries a scope conflict. Only retry transport and server errors here.
+    return attempt < 3 && (!status || status >= 500);
 }
 
 export const FileRepositoryTabContent: FunctionComponent<{ study: IStudy }> = ({ study }) => {
@@ -308,7 +309,16 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
     });
     const stats = trpc.data.getStudyFilesPage.useQuery({
         ...scope, statistics: true, skip: 0, limit: 1
-    }, { enabled: isModalOn, retry: retryFileQuery });
+    }, {
+        enabled: isModalOn,
+        retry: retryFileQuery,
+        onError: error => {
+            // Statistics can be the first request to discover that access has changed.
+            if (error.data?.httpStatus && error.data.httpStatus < 500 && error.data.httpStatus !== 409) {
+                void files.refetch();
+            }
+        }
+    });
     const deleteFile = trpc.data.deleteFile.useMutation({
         onSuccess: () => {
             void utils.data.getStudyFilesPage.invalidate({ studyId: study.id });
