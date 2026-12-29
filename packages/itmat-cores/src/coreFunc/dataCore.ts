@@ -1,5 +1,6 @@
-import { IField, enumDataTypes, ICategoricalOption, IValueVerifier, IGenericResponse, enumConfigType, defaultSettings, IAST, enumConditionOps, enumFileTypes, enumFileCategories, IFieldProperty, IFile, IData, enumASTNodeTypes, IRole, IStudyConfig, enumCoreErrors, IUserWithoutToken, CoreError, enumDataAtomicPermissions, enumDataTransformationOperation, enumCacheStatus, enumCacheType, FileUpload, enumStudyRoles, enumJobStatus, IDataSetSummary } from '@itmat-broker/itmat-types';
+import { IField, enumDataTypes, ICategoricalOption, IValueVerifier, IGenericResponse, enumConfigType, defaultSettings, IAST, enumConditionOps, enumFileTypes, enumFileCategories, IFieldProperty, IFile, IData, enumASTNodeTypes, IRole, IStudyConfig, enumCoreErrors, IUserWithoutToken, CoreError, enumDataAtomicPermissions, enumDataTransformationOperation, enumCacheStatus, enumCacheType, FileUpload, enumStudyRoles, enumJobStatus, IDataSetSummary, StudyFilesPageInput } from '@itmat-broker/itmat-types';
 import { DataCounts, invalidateStudySummary, scheduleStudySummary, studySummary, summaryId } from './studySummary';
+import { studyFilesPage, uploaderNames } from './studyFilesPage';
 import { v4 as uuid } from 'uuid';
 import { DBType } from '../database/database';
 import { FileCore } from './fileCore';
@@ -995,15 +996,14 @@ export class DataCore {
         return files.map(file => file.fileName ?? '');
     }
 
-    private async readStudyFiles(requester: IUserWithoutToken | undefined, studyId: string, options: {
-        selectedFieldIds?: string[];
-        dataVersion?: string | null | Array<string | null>;
-        readable?: boolean;
-        useCache?: boolean;
-        forceUpdate?: boolean;
-        namesOnly?: boolean;
-    }) {
-        const { selectedFieldIds, dataVersion, readable, useCache, forceUpdate, namesOnly } = options;
+    public async getStudyFilesPage(requester: IUserWithoutToken | undefined, input: StudyFilesPageInput) {
+        const { references } = await this.studyFileScope(requester, input.studyId, input.fieldIds);
+        const ids = new Set((await references()).map(row => String(row.value)));
+        return studyFilesPage(this.db.collections, [...ids], input, runQueryBatches);
+    }
+
+    private async studyFileScope(requester: IUserWithoutToken | undefined, studyId: string,
+        selectedFieldIds?: string[], dataVersion?: string | null | (string | null)[], useCache?: boolean) {
         if (!requester) {
             throw new CoreError(
                 enumCoreErrors.NOT_LOGGED_IN,
@@ -1025,7 +1025,7 @@ export class DataCore {
 
         await this.requireStudyConfig(studyId);
 
-        const readFiles = async () => {
+        const references = async () => {
             let availableDataVersions: Array<string | null> = [];
             if (dataVersion === null) {
                 availableDataVersions.push(null);
@@ -1043,7 +1043,23 @@ export class DataCore {
             if (fieldIds.length === 0) {
                 return [];
             }
-            const fileDataRecords = await this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields, mode: 'fileReferences' });
+            return this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields, mode: 'fileReferences' });
+        };
+        return { roles, references, requester };
+    }
+
+    private async readStudyFiles(user: IUserWithoutToken | undefined, studyId: string, options: {
+        selectedFieldIds?: string[];
+        dataVersion?: string | null | Array<string | null>;
+        readable?: boolean;
+        useCache?: boolean;
+        forceUpdate?: boolean;
+        namesOnly?: boolean;
+    }) {
+        const { selectedFieldIds, dataVersion, readable, useCache, forceUpdate, namesOnly } = options;
+        const { roles, references, requester } = await this.studyFileScope(user, studyId, selectedFieldIds, dataVersion, useCache);
+        const readFiles = async () => {
+            const fileDataRecords = await references();
             const batchSize = 10000;
             const batches: Partial<IFile>[][] = [];
             await runQueryBatches(Math.ceil(fileDataRecords.length / batchSize), async index => {
@@ -1063,17 +1079,7 @@ export class DataCore {
             const files = batches.length === 1 ? batches[0] : batches.flat();
             if (!readable) return files;
 
-            const uploaderIds = new Set<string>();
-            for (const file of files) {
-                if (file.life?.createdUser) uploaderIds.add(file.life.createdUser);
-            }
-            if (!uploaderIds.size) return files;
-
-            const users = await this.db.collections.users_collection.find(
-                { id: { $in: [...uploaderIds] } },
-                { projection: { _id: 0, id: 1, firstname: 1, lastname: 1 } }
-            ).toArray();
-            const names = new Map(users.map(user => [user.id, `${user.firstname} ${user.lastname}`]));
+            const names = await uploaderNames(this.db.collections, files);
             for (const file of files) {
                 if (file.life) {
                     file.life.createdUser = names.get(file.life.createdUser) ?? file.life.createdUser;

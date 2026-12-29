@@ -69,6 +69,7 @@ test('counts versions, deletes and uploaders in three data reads without mixing 
     await database.collection('logs').insertMany([
         { parameters: { studyId }, requester: 'reader', event: 'GET_STUDY' },
         { parameters: { studyId }, requester: 'reader', event: 'data.getStudyData' },
+        { parameters: { studyId }, requester: 'reader', event: 'data.getStudyFilesPage' },
         { parameters: { studyId }, requester: 'reader', event: 'other' },
         { parameters: { studyId: 'other' }, requester: 'reader', event: 'GET_STUDY' }
     ]);
@@ -81,7 +82,7 @@ test('counts versions, deletes and uploaders in three data reads without mixing 
         numberOfUnversionedRecords: 4, numberOfUnversionedAdds: 2, numberOfUnversionedDeletes: 2,
         numberOfFields: 2, numberOfVersionedFields: 1, numberOfUnversionedFields: 1,
         dataByUploaders: expect.arrayContaining([{ userId: 'first', count: 8 }, { userId: 'second', count: 3 }]),
-        dataByUsers: [{ userId: 'reader', count: 2 }]
+        dataByUsers: [{ userId: 'reader', count: 3 }]
     });
     expect(summary.dataByUploaders).toHaveLength(2);
     expect(reads.sort()).toEqual(['data', 'data', 'data', 'fields', 'fields', 'logs']);

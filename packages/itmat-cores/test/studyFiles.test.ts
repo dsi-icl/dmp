@@ -224,3 +224,66 @@ test('skips user lookups for raw files and checks roles again for the next reque
     expect(uploaderQueries).toHaveLength(0);
     await expect(core.getStudyFiles({ ...requester, id: 'other' }, 'study')).rejects.toThrow();
 });
+
+describe('study file pages', () => {
+    const reader = { ...requester, id: 'page-reader' };
+    const input = { studyId: 'study', fieldIds: ['visits', 'hidden'], skip: 0, limit: 1 };
+
+    beforeAll(async () => {
+        const db = client.db();
+        const field = { studyId: input.studyId, fieldId: 'visits', dataVersion: null };
+        const life = { createdTime: 1, createdUser: 'owner', deletedTime: null };
+        await db.collection('roles').insertOne({
+            studyId: field.studyId, life, users: [reader.id],
+            dataPermissions: [{ fields: ['^visits$'], permission: 4, includeUnVersioned: true, dataProperties: { site: ['^A$'] } }]
+        });
+        await db.collection('fields').insertOne({ ...field, life, dataType: enumDataTypes.FILE, properties: [{ name: 'visit' }] });
+        const row = (visit: number, value: string, site = 'A') => ({ ...field, life, properties: { visit, site }, value });
+        await db.collection('data').insertMany([
+            row(1, 'superseded'), { ...row(1, 'a'), life: { ...life, createdTime: 2 } },
+            { ...row(1, 'private', 'B'), life: { ...life, createdTime: 3 } },
+            row(2, 'b'), row(3, 'c'), row(4, 'b'), row(5, 'deleted'),
+            { ...row(5, 'deleted'), life: { ...life, createdTime: 2, deletedTime: 2 } },
+            { ...row(6, 'future'), dataVersion: 'v1' }, row(7, 'private', 'B')
+        ]);
+        const recent = { ...life, createdTime: Date.UTC(2025, 1, 1, 1) };
+        await db.collection('files').insertMany([
+            { id: 'b', fileName: 'Alpha.csv', fileSize: 32, life: { ...recent, createdUser: 'missing' }, properties: { code: 'Gamma', visitDate: 20250201 } },
+            { id: 'a', fileName: 'z[1].csv', fileSize: 11, life: recent, properties: { code: 'Beta', visitDate: '2025-02-02' } },
+            { id: 'c', fileName: 'middle.csv', fileSize: 23, life: { ...life, createdTime: Date.UTC(2025, 0, 3) }, properties: { code: 'alpha', visitDate: recent.createdTime } },
+            ...['private', 'superseded', 'deleted', 'future'].map(id => ({ id, fileName: id, fileSize: 99, life }))
+        ]);
+    });
+
+    test('pages unique, latest visible files with stable ties and totals even beyond the last page', async () => {
+        const first = await core.getStudyFilesPage(reader, { ...input, limit: 2 });
+        expect(first).toMatchObject({ total: 3, totalSize: 66, files: [{ id: 'a' }, { id: 'b', life: { createdUser: 'missing' } }] });
+        expect(await core.getStudyFilesPage(reader, { ...input, skip: 2 })).toMatchObject({ files: [{ id: 'c' }] });
+        expect(await core.getStudyFilesPage(reader, { ...input, skip: 3 })).toMatchObject({ files: [], total: 3, totalSize: 66 });
+        await expect(core.getStudyFilesPage({ ...reader, id: 'other' }, input)).rejects.toThrow();
+    });
+
+    test('sorts globally and searches literal text in names and arbitrary property values before paging', async () => {
+        const name = await core.getStudyFilesPage(reader, { ...input, sortBy: 'fileName', descending: false, skip: 1 });
+        expect(name.files.map(f => f.id)).toEqual(['c']);
+        const property = await core.getStudyFilesPage(reader, { ...input, sortBy: 'property', property: 'code', propertyType: 'STRING', descending: false });
+        expect(property.files.map(f => f.id)).toEqual(['c']);
+        expect(await core.getStudyFilesPage(reader, { ...input, search: '[1]' })).toMatchObject({ total: 1, files: [{ id: 'a' }] });
+        expect(await core.getStudyFilesPage(reader, { ...input, search: 'GAMM' })).toMatchObject({ total: 1, files: [{ id: 'b' }] });
+    });
+
+    test('sorts custom calendar dates and timestamps in the viewer time zone', async () => {
+        const page = await core.getStudyFilesPage(reader, {
+            ...input, limit: 3, sortBy: 'property', property: 'visitDate', propertyType: 'TIME', timeZone: 'America/New_York'
+        });
+        expect(page.files.map(file => file.id)).toEqual(['c', 'b', 'a']);
+    });
+
+    test('computes statistics over all uploader matches in the requested time zone, not just the returned row', async () => {
+        const page = await core.getStudyFilesPage(reader, { ...input, search: 'file OWNER', statistics: true, timeZone: 'America/New_York' });
+        expect(page).toMatchObject({
+            total: 2, totalSize: 34, files: [{ id: 'a' }],
+            byMonth: [{ x: '2025-01', y: 2 }], byUser: [{ userFullName: 'File Owner', files: 2 }]
+        });
+    });
+});

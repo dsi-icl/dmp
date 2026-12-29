@@ -1,11 +1,11 @@
-import React, { FunctionComponent, useState } from 'react';
+import React, { FunctionComponent, useEffect, useState } from 'react';
 import { Progress, Button, Table, List, Modal, Upload, Form, Select, Input, notification, message, Typography, Tooltip } from 'antd';
 import { CloudDownloadOutlined, InboxOutlined, NumberOutlined } from '@ant-design/icons';
-import { enumConfigType, IStudyConfig, IStudy, IField, enumDataTypes, IStudyFileBlock, enumUserTypes, IUserWithoutToken, deviceTypes, enumStudyBlockColumnValueType, IFile } from '@itmat-broker/itmat-types';
+import { enumConfigType, IStudyConfig, IStudy, IField, enumDataTypes, IStudyFileBlock, enumUserTypes, IUserWithoutToken, deviceTypes } from '@itmat-broker/itmat-types';
 import LoadSpinner from '../../../reusable/loadSpinner';
 import css from './fileRepo.module.css';
 import { trpc } from '../../../../utils/trpc';
-import { formatBytes, stringCompareFunc, tableColumnRender } from '../../../../utils/tools';
+import { formatBytes, tableColumnRender } from '../../../../utils/tools';
 import { UploadChangeParam } from 'antd/lib/upload';
 import { RcFile, UploadFile } from 'antd/lib/upload/interface';
 import axios from 'axios';
@@ -13,8 +13,8 @@ import dayjs from 'dayjs';
 import Highlighter from 'react-highlight-words';
 import { ResponsiveLine } from '@nivo/line';
 import { ResponsiveBar } from '@nivo/bar';
-import { useQueryClient } from '@tanstack/react-query';
 const { Option } = Select;
+const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 export const FileRepositoryTabContent: FunctionComponent<{ study: IStudy }> = ({ study }) => {
     const whoAmI = trpc.user.whoAmI.useQuery();
@@ -63,7 +63,7 @@ export const FileRepositoryTabContent: FunctionComponent<{ study: IStudy }> = ({
         {
             (studyConfig?.defaultFileBlocks ?? []).map((block, index) => (
                 <FileBlock
-                    key={`Fileblock_${index}`}
+                    key={JSON.stringify([study.id, whoAmI.data.id, index, block.fieldIds])}
                     user={whoAmI.data}
                     fields={getStudyFields.data ?? []}
                     study={study}
@@ -75,8 +75,8 @@ export const FileRepositoryTabContent: FunctionComponent<{ study: IStudy }> = ({
     </div >;
 };
 
-export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IField[], fieldIds: string[], setIsUploading: (isUploading: boolean) => void, setProgress: (progress: number) => void }> = ({ study, fields, fieldIds, setIsUploading, setProgress }) => {
-    const queryClient = useQueryClient();
+export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IField[], setIsUploading: (isUploading: boolean) => void, setProgress: (progress: number) => void }> = ({ study, fields, setIsUploading, setProgress }) => {
+    const utils = trpc.useUtils();
     const [__unused__api, contextHolder] = notification.useNotification();
     const [isShowPanel, setIsShowPanel] = React.useState(false);
     const [fileList, setFileList] = useState<RcFile[]>([]);
@@ -124,25 +124,7 @@ export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IFi
                 }
             });
             if (response?.data?.result?.data?.id) {
-                const queryKey = [['data', 'getStudyFiles'], {
-                    input: {
-                        studyId: study.id,
-                        fieldIds: fieldIds,
-                        useCache: false,
-                        readable: true
-                    }, type: 'query'
-                }];
-                const cache: IFile[] = queryClient.getQueryData(queryKey) ?? [];
-                const newCache = [...cache, response.data.result.data];
-                queryClient.setQueryData(queryKey, newCache);
-                void queryClient.invalidateQueries(['data', 'getStudyFiles', {
-                    input: {
-                        studyId: study.id,
-                        fieldIds: fieldIds,
-                        useCache: false,
-                        readable: true
-                    }
-                }]);
+                void utils.data.getStudyFilesPage.invalidate({ studyId: study.id });
                 setIsUploading(false);
                 setIsShowPanel(false);
                 void message.success('File has been uploaded.');
@@ -262,7 +244,7 @@ export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IFi
                             (option?.label ?? '').toLowerCase().includes(input.toLowerCase())}
                         showSearch
                     >
-                        {fields.map(el => <Option value={el.fieldId} label={el.fieldId}>{el.fieldName}</Option>)}
+                        {fields.map(el => <Option key={el.fieldId} value={el.fieldId} label={el.fieldId}>{el.fieldName}</Option>)}
                     </Select>
                 </Form.Item>
                 {
@@ -287,46 +269,51 @@ export const UploadFileComponent: FunctionComponent<{ study: IStudy, fields: IFi
 
 export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IField[], study: IStudy, block: IStudyFileBlock, showDownloadButton: boolean }> = ({ user, fields, study, block, showDownloadButton }) => {
     const [isUploading, setIsUploading] = useState(false);
-    const queryClient = useQueryClient();
+    const utils = trpc.useUtils();
     const [progress, setProgress] = useState(0);
-    const [searchedKeyword, setSearchedKeyword] = useState<string | undefined>(undefined);
+    const [input, setInput] = useState('');
+    const [search, setSearch] = useState('');
+    const [page, setPage] = useState(1);
+    const [limit, setLimit] = useState(10);
+    const [sort, setSort] = useState<{ key: string; descending: boolean }>();
     const [isModalOn, setIsModalOn] = useState(false);
-    const getStudyFiles = trpc.data.getStudyFiles.useQuery({ studyId: study.id, fieldIds: block.fieldIds, readable: true, useCache: false });
+
+    useEffect(() => {
+        if (input === search) return;
+        const timer = setTimeout(() => {
+            setSearch(input);
+            setPage(1);
+        }, 300);
+        return () => clearTimeout(timer);
+    }, [input, search]);
+
+    const scope = { studyId: study.id, fieldIds: block.fieldIds, search, timeZone };
+    const property = block.defaultFileColumns.find(column => `property:${column.property}` === sort?.key);
+    const key = sort?.key;
+    const files = trpc.data.getStudyFilesPage.useQuery({
+        ...scope, skip: (page - 1) * limit, limit,
+        sortBy: property ? 'property' : key === 'fileName' || key === 'fileSize' || key === 'uploadedTime' ? key : undefined,
+        property: property?.property, propertyType: property?.type, descending: sort?.descending
+    }, {
+        onSuccess: ({ total }) => {
+            const lastPage = Math.max(1, Math.ceil(total / limit));
+            if (page > lastPage) setPage(lastPage);
+        }
+    });
+    const stats = trpc.data.getStudyFilesPage.useQuery({
+        ...scope, statistics: true, skip: 0, limit: 1
+    }, { enabled: isModalOn });
     const deleteFile = trpc.data.deleteFile.useMutation({
-        onSuccess: (data) => {
-            const queryKey = [['data', 'getStudyFiles'], {
-                input: {
-                    studyId: study.id,
-                    fieldIds: fields.map(el => el.fieldId),
-                    useCache: false,
-                    readable: true
-                }, type: 'query'
-            }];
-            const cache: IFile[] = queryClient.getQueryData(queryKey) ?? [];
-            const newCache = cache.filter(el => el.id !== data.id);
-            queryClient.setQueryData(queryKey, newCache);
-            void queryClient.invalidateQueries(['data', 'getStudyFiles', {
-                input: {
-                    studyId: study.id,
-                    fieldIds: fields.map(el => el.fieldId),
-                    useCache: false,
-                    readable: true
-                }
-            }]);
+        onSuccess: () => {
+            void utils.data.getStudyFilesPage.invalidate({ studyId: study.id });
             void message.success('File has been deleted.');
         },
         onError: () => {
             void message.error('Failed to delete file.');
         }
     });
-    if (getStudyFiles.isLoading) {
-        return <LoadSpinner />;
-    }
-    if (getStudyFiles.isError) {
-        return <div>An error occured.</div>;
-    }
 
-    const columns = generateTableColumns(block, searchedKeyword, showDownloadButton);
+    const columns = generateTableColumns(block, search, showDownloadButton);
     if (user.type === enumUserTypes.ADMIN) {
         columns.push({
             title: '',
@@ -338,93 +325,11 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
         });
     }
 
-    const filteredFiles = getStudyFiles.data?.filter(el => {
-        if (!searchedKeyword) {
-            return true;
-        } else {
-            const keyword = searchedKeyword.toLowerCase();
-            if (
-                el.fileName?.toLowerCase().includes(keyword) ||
-                el.life?.createdUser?.toLowerCase().includes(keyword) ||
-                Object.keys(el.properties ?? {}).some(key => String(el.properties?.[key]).toLowerCase().includes(keyword))
-            ) {
-                return true;
-            }
-            return false;
-        }
-    }).sort((a, b) => (b.life?.createdTime ?? 0) - (a.life?.createdTime ?? 0)) ?? [];
-
-    const summaryByMonth = (filteredFiles) => {
-        // Create a map to hold the counts per month
-        const fileCounts: { [key: string]: number } = {};
-
-        // Iterate over each file and extract the createdTime
-        filteredFiles.forEach(file => {
-            if (file.life?.createdTime) {
-                // Convert createdTime (Unix timestamp) to a JavaScript Date object
-                const createdDate = new Date(file.life.createdTime);
-
-                // Format the date as 'YYYY-MM' for the month
-                const month = `${createdDate.getFullYear()}-${String(createdDate.getMonth() + 1).padStart(2, '0')}`;
-
-                // Increment the count for the corresponding month
-                if (fileCounts[month]) {
-                    fileCounts[month]++;
-                } else {
-                    fileCounts[month] = 1;
-                }
-            }
-        });
-
-        // Convert the map into an array of {x: month, y: count} objects
-        const result = Object.keys(fileCounts).map(month => ({
-            x: month,
-            y: fileCounts[month]
-        }));
-
-        // Sort the result array by the 'x' (month) value
-        result.sort((a, b) => {
-            const dateA = new Date(a.x + '-01'); // Adding '-01' to treat it as a full date (YYYY-MM-DD)
-            const dateB = new Date(b.x + '-01');
-            return dateA.getTime() - dateB.getTime();
-        });
-        // Return in the expected format
-        return [{
-            id: 'Month',
-            color: 'hsl(127, 70%, 50%)',
-            data: result
-        }];
-    };
-
-    const summaryByUser = (filteredFiles) => {
-        // Create a map to hold the counts per user
-        const userCounts: { [key: string]: number } = {};
-
-        // Iterate over each file and extract the createdUser
-        filteredFiles.forEach(file => {
-            const createdUser = file.life?.createdUser || 'Unknown User'; // Fallback to 'Unknown User' if createdUser is null/undefined
-
-            // Increment the count for the corresponding user
-            if (userCounts[createdUser]) {
-                userCounts[createdUser]++;
-            } else {
-                userCounts[createdUser] = 1;
-            }
-        });
-
-        // Convert the map into an array of {x: user, y: count} objects
-        const result = Object.keys(userCounts).map(user => ({
-            user: user.split(' ').map(el => (el[0] ?? '').toUpperCase()).join(''),
-            userFullName: user,
-            files: userCounts[user]
-        }));
-
-        // Sort the result array by the 'y' (count) value in descending order
-        result.sort((a, b) => a.user.localeCompare(b.user));
-
-        // Return in the expected format
-        return result;
-    };
+    const uploaders = (stats.data?.byUser ?? []).map(({ userFullName, files }) => ({
+        user: userFullName.split(' ').map(el => (el[0] ?? '').toUpperCase()).join(''),
+        userFullName,
+        files
+    })).sort((a, b) => a.user.localeCompare(b.user));
 
     return <List
         header={
@@ -434,7 +339,7 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
                     <div>{block.title}</div>
                 </div>
                 <div>
-                    <UploadFileComponent study={study} fields={fields.filter(el => el.dataType === enumDataTypes.FILE)} fieldIds={block.fieldIds} setIsUploading={setIsUploading} setProgress={setProgress} />
+                    <UploadFileComponent study={study} fields={fields.filter(el => el.dataType === enumDataTypes.FILE)} setIsUploading={setIsUploading} setProgress={setProgress} />
                 </div>
             </div>
         }
@@ -443,9 +348,9 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
                 <div style={{ width: '50%' }}>
                     <Input
-                        value={searchedKeyword}
+                        value={input}
                         placeholder="Search"
-                        onChange={(e) => setSearchedKeyword(e.target.value)}
+                        onChange={(e) => setInput(e.target.value)}
                     />
                 </div>
                 <div style={{ width: '20%', textAlign: 'right' }}>
@@ -469,24 +374,26 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
                 </div>
                 <div style={{ width: '30%', textAlign: 'right' }}>
                     <span style={{ fontSize: '16px', fontWeight: 'bold', color: 'black', marginRight: '20px' }}>
-                        {`Files: ${filteredFiles.length}`}
+                        Files: {files.data?.total ?? '—'}
                     </span>
                     <span style={{ fontSize: '16px', fontWeight: 'bold', color: 'black', marginRight: '20px' }}>
-                        {`Size: ${formatBytes(filteredFiles.reduce((acc, curr) => acc + (Number(curr?.fileSize) || 0), 0))}`}
+                        Size: {files.data ? formatBytes(files.data.totalSize) : '—'}
                     </span>
-                    <Button onClick={() => setIsModalOn(true)}>Statistics</Button>
+                    <Button disabled={!files.data || input !== search} onClick={() => setIsModalOn(true)}>Statistics</Button>
                 </div>
             </div>
             <Modal
                 open={isModalOn}
+                loading={stats.isLoading}
                 onCancel={() => setIsModalOn(false)}
                 footer={null}
                 width='80%'
             >
+                {stats.isError && <p>Failed to load file statistics.</p>}
                 <h2>Progress by Month</h2>
                 <div style={{ height: '300px' }}>
                     <ResponsiveLine
-                        data={summaryByMonth(filteredFiles)}
+                        data={[{ id: 'Month', color: 'hsl(127, 70%, 50%)', data: stats.data?.byMonth ?? [] }]}
                         margin={{ top: 50, right: 110, bottom: 50, left: 60 }}
                         xScale={{ type: 'point' }}
                         yScale={{
@@ -556,7 +463,7 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
                 <h2>Progress by Uploaders</h2>
                 <div style={{ height: '400px' }}>
                     <ResponsiveBar
-                        data={summaryByUser(filteredFiles)}
+                        data={uploaders}
                         keys={[
                             'files'
                         ]}
@@ -681,7 +588,7 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
                     >
                         {
                             block.defaultFileColumns.map(el => (
-                                <Option value={el.property}>{el.title}</Option>
+                                <Option key={el.property} value={el.property}>{el.title}</Option>
                             ))
                         }
                     </Select>
@@ -693,7 +600,19 @@ export const FileBlock: FunctionComponent<{ user: IUserWithoutToken, fields: IFi
                 <Table
                     columns={columns}
                     expandable={{ showExpandColumn: false }}
-                    dataSource={filteredFiles}
+                    rowKey="id"
+                    loading={files.isFetching}
+                    locale={files.isError ? { emptyText: 'Failed to load files.' } : undefined}
+                    dataSource={files.data?.files ?? []}
+                    pagination={{ current: page, pageSize: limit, pageSizeOptions: [10, 20, 50, 100], total: files.data?.total ?? 0 }}
+                    onChange={({ current, pageSize }, __unused__filters, sorter, { action }) => {
+                        const column = Array.isArray(sorter) ? sorter[0] : sorter;
+                        if (action === 'sort') {
+                            setSort(column.order ? { key: String(column.columnKey), descending: column.order === 'descend' } : undefined);
+                        }
+                        setLimit(pageSize ?? limit);
+                        setPage(action === 'sort' || pageSize !== limit ? 1 : current ?? 1);
+                    }}
                 />
             </div>
         </List.Item>
@@ -704,7 +623,7 @@ type CustomColumnType = {
     title: React.ReactNode;
     dataIndex: string;
     key: string;
-    sorter?: (a, b) => number;
+    sorter?: boolean;
     render?: (value, record) => React.ReactNode;
 };
 
@@ -713,10 +632,10 @@ function generateTableColumns(block: IStudyFileBlock, searchedKeyword: string | 
         title: 'File Name',
         dataIndex: 'fileName',
         key: 'fileName',
-        sorter: (a, b) => { return stringCompareFunc(a.fileName, b.fileName); },
+        sorter: true,
         render: (__unused__value, record) => {
             if (searchedKeyword)
-                return <Highlighter searchWords={[searchedKeyword]} textToHighlight={record.fileName} highlightStyle={{
+                return <Highlighter autoEscape searchWords={[searchedKeyword]} textToHighlight={record.fileName} highlightStyle={{
                     backgroundColor: '#FFC733',
                     padding: 0
                 }} />;
@@ -727,7 +646,7 @@ function generateTableColumns(block: IStudyFileBlock, searchedKeyword: string | 
         title: 'File Size',
         dataIndex: 'fileSize',
         key: 'fileSize',
-        sorter: (a, b) => { return a.fileSize - b.fileSize; },
+        sorter: true,
         render: (__unused__value, record) => {
             return formatBytes(record.fileSize);
         }
@@ -735,7 +654,7 @@ function generateTableColumns(block: IStudyFileBlock, searchedKeyword: string | 
         title: 'Uploaded Time',
         dataIndex: 'uploadedTime',
         key: 'uploadedTime',
-        sorter: (a, b) => { return (new Date(a.life.createdTime)).valueOf() - (new Date(b.life.createdTime)).valueOf(); },
+        sorter: true,
         render: (__unused__value, record) => {
             return (new Date(record.life.createdTime)).toLocaleDateString();
         }
@@ -745,7 +664,7 @@ function generateTableColumns(block: IStudyFileBlock, searchedKeyword: string | 
         key: 'uploadedBy',
         render: (__unused__value, record) => {
             if (searchedKeyword)
-                return <Highlighter searchWords={[searchedKeyword]} textToHighlight={record.life.createdUser} highlightStyle={{
+                return <Highlighter autoEscape searchWords={[searchedKeyword]} textToHighlight={record.life.createdUser} highlightStyle={{
                     backgroundColor: '#FFC733',
                     padding: 0
                 }} />;
@@ -757,17 +676,12 @@ function generateTableColumns(block: IStudyFileBlock, searchedKeyword: string | 
         columns.push({
             title: <span style={{ color: 'black' }}>{bcolumn.title}</span>,
             dataIndex: bcolumn.property,
-            key: bcolumn.property,
-            sorter: (a, b) => {
-                if (bcolumn.type === enumStudyBlockColumnValueType.TIME) {
-                    return (new Date(tableColumnRender(a, bcolumn))).valueOf() - (new Date(tableColumnRender(b, bcolumn))).valueOf();
-                }
-                return stringCompareFunc(tableColumnRender(a, bcolumn), tableColumnRender(b, bcolumn));
-            },
+            key: `property:${bcolumn.property}`,
+            sorter: true,
             render: (__unused__value, record) => {
-                const formattedText = tableColumnRender(record, bcolumn);
+                const formattedText = record.properties ? String(tableColumnRender(record, bcolumn)) : 'NA';
                 if (searchedKeyword)
-                    return <Highlighter searchWords={[searchedKeyword]} textToHighlight={formattedText} highlightStyle={{
+                    return <Highlighter autoEscape searchWords={[searchedKeyword]} textToHighlight={formattedText} highlightStyle={{
                         backgroundColor: '#FFC733',
                         padding: 0
                     }} />;
@@ -785,7 +699,7 @@ function generateTableColumns(block: IStudyFileBlock, searchedKeyword: string | 
             </Tooltip>
         ),
         // width: '8rem',
-        key: 'delete'
+        key: 'hash'
     });
     if (showDownloadButton) {
         columns.push({
