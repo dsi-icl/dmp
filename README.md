@@ -48,6 +48,33 @@ The script uses the local image and the two fixture images pinned in the script 
 It creates an internal network, temporary MongoDB and MinIO, and removes the test containers on exit.
 It also checks worker isolation and concurrency using an HTTP stub, not a live LXD cluster.
 
+#### Recovery and safe upgrades
+
+A worker atomically claims a due job for five minutes and renews every 100 seconds through
+result persistence. Other workers skip active claims. After expiry, only the new claim owner
+can record a result for that job. Recovery depends on what was interrupted:
+
+- An unstarted job or `LXD_MONITOR/state` refresh can run again.
+- Before entering any other handler (including LXD mutations, `sync-deletion` and DMPAPI),
+  the worker records dispatch intent on the claim. If the worker disappears after that point,
+  its replacement records **outcome unknown**, without automatically dispatching that attempt
+  again. One-off jobs become `ERROR`; periodic jobs record the failure and retain their next cycle.
+
+Intent is not proof that LXD received a request. Before retrying, stop the old worker and check
+the actual operation and instance state. This protects job dispatch and job history, not
+exactly-once effects across MongoDB and external services. It does not deduplicate separate jobs.
+
+For upgrade **and** rollback, stop and drain all executors (including combined containers)
+and reconcile outstanding claims before switching images. Do not mix versions: older workers
+do not preserve dispatch intent. Keep the existing topology unless separately validated.
+
+Additional isolated checks using the same local fixtures:
+
+```sh
+node scripts/test-docker-roles.cjs dmp:release recovery  # SIGKILL, forced fixture expiry, contention and stale result
+node scripts/test-docker-roles.cjs dmp:release renewal   # real 100-second heartbeat, roughly two minutes
+```
+
 ## Local development
 
 ### Requirements
