@@ -162,7 +162,7 @@ export class JobPoller {
             $push: {
                 history: result.successful
                     ? { time, status: enumJobHistoryStatus.SUCCESS, result: result.result ? [result.result] : [] }
-                    : { time, status: enumJobHistoryStatus.FAILED, errors: [result.error] }
+                    : { time, status: enumJobHistoryStatus.FAILED, errors: [result.error instanceof Error ? result.error.message : result.error] }
             }
         });
     }
