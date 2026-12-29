@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type * as mongodb from 'mongodb';
-import { enumJobHistoryStatus, enumJobStatus, IJob, IJobPollerConfig, IJobSchedulerConfig, IJobActionReturn } from '@itmat-broker/itmat-types';
+import { enumJobHistoryStatus, enumJobStatus, enumJobType, enumMonitorType, IJob, IJobPollerConfig, IJobSchedulerConfig, IJobActionReturn } from '@itmat-broker/itmat-types';
 import { Logger } from './logger';
 
 const CLAIM_DURATION_MS = 5 * 60 * 1000;
@@ -84,13 +84,13 @@ export class JobPoller {
         } finally {
             this.claiming = false;
         }
-        if (!job?.claim) {
+        if (!job?.claim || job.claim.expiresAt <= Date.now()) {
             return false;
         }
         // Only the default mode drains a backlog. Explicit intervals keep their one-claim-per-tick cadence.
         if (this.intervalObj && !this.pollingInterval) this.poll();
 
-        const { jobCollection, jobSchedulerConfig } = this;
+        const { jobCollection } = this;
         const owner = { '_id': job._id, 'status': enumJobStatus.PENDING, 'claim.id': job.claim.id };
         // Keep long-running actions claimed, but allow recovery if the worker stops.
         const renewal = setInterval(() => {
@@ -99,15 +99,35 @@ export class JobPoller {
             }).catch(err => Logger.error(`Failed to renew job ${job.id}: ${err}`));
         }, CLAIM_DURATION_MS / 3);
 
-        let result: IJobActionReturn;
         try {
-            result = await this.action(job);
-        } catch (error) {
-            result = { successful: false, error };
+            // A state refresh can be repeated. Other handlers can mutate external state
+            // (including sync-deletion), so persist dispatch intent before calling them.
+            if (job.claim.dispatched) {
+                await this.complete(job, owner, { successful: false, error: 'Executor interrupted after dispatch began; outcome unknown. Verify before retrying.' });
+                return true;
+            }
+            if (job.type !== enumJobType.LXD_MONITOR || job.metadata?.operation !== enumMonitorType.STATE) {
+                const marked = await jobCollection.updateOne(
+                    { ...owner, 'claim.expiresAt': { $gt: Date.now() } },
+                    { $set: { 'claim.dispatched': true } }
+                );
+                if (!marked.matchedCount) return false;
+            }
+            let result: IJobActionReturn;
+            try {
+                result = await this.action(job);
+            } catch (error) {
+                result = { successful: false, error };
+            }
+            await this.complete(job, owner, result);
+            return true;
         } finally {
             clearInterval(renewal);
         }
+    }
 
+    private async complete(job: IJob, owner: mongodb.Filter<IJob>, result: IJobActionReturn): Promise<void> {
+        const { jobCollection, jobSchedulerConfig } = this;
         const time = Date.now();
         const next: Partial<IJob> = {};
         if (job.period !== null) {
@@ -129,7 +149,6 @@ export class JobPoller {
                     : { time, status: enumJobHistoryStatus.FAILED, errors: [result.error] }
             }
         });
-        return true;
     }
 }
 
@@ -163,7 +182,8 @@ export class JobScheduler {
 
         // AE checks for PENDING jobs to avoid scheduling duplicate monitors.
         return this.config.jobCollection.findOneAndUpdate(filter, {
-            $set: { claim: { id: randomUUID(), expiresAt: now + CLAIM_DURATION_MS } }
+            // Transfer ownership without losing the previous attempt's dispatch marker.
+            $set: { 'claim.id': randomUUID(), 'claim.expiresAt': now + CLAIM_DURATION_MS }
         }, {
             sort: this.config.usePriority ? { priority: -1, nextExecutionTime: 1 } : { nextExecutionTime: 1 },
             // Limit only the worker's reply. Retry checks and stored history still use all attempts.

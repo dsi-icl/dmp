@@ -14,7 +14,7 @@ const mongo = 'mongo@sha256:9690b268c50317b2988a7f84f514a2cdcf4de6836e12c295b48f
 const minio = 'chainguard/minio@sha256:8f5871e8b468f4495c6c25abd7823e8b41dd8e74eb3c6befc0447a22bcb24ad5';
 
 function docker(...args) {
-    return execFileSync('docker', args, { encoding: 'utf8', timeout: 60000 }).trim();
+    return execFileSync('docker', args, { encoding: 'utf8', timeout: 160000 }).trim();
 }
 
 function run(alias, ...args) {
@@ -54,6 +54,28 @@ function smoke() {
         image, 'node', 'probe.cjs', 'mock-lxd');
     const check = (...args) => docker('exec', probe, 'node', 'probe.cjs', ...args);
     check('init');
+    if (process.argv[3] === 'renewal') {
+        const workers = ['first', 'second'].map(alias => launch(alias, 'executor', 'DMP_JOB_TYPES=LXD_MONITOR'));
+        console.log(check('renewal'));
+        workers.forEach(stop);
+        return;
+    }
+    if (process.argv[3] === 'recovery') {
+        const replica = alias => launch(alias, 'executor', 'DMP_JOB_TYPES=LXD,LXD_MONITOR', 'DMP_JOB_CONCURRENCY=1');
+        const first = launch('first', 'executor', 'DMP_JOB_CONCURRENCY=2');
+        check('interrupt');
+        docker('kill', first);
+        assert.equal(docker('wait', first), '137');
+        const second = replica('second');
+        console.log(check('recover'));
+        const third = replica('third');
+        console.log(check('race'));
+        console.log(docker('stats', '--no-stream', '--format', '{{.CPUPerc}} {{.MemUsage}}', second, third));
+        console.log(check('stale'));
+        stop(second);
+        stop(third);
+        return;
+    }
     for (const role of [undefined, 'all']) {
         const combined = launch('combined', role);
         check('http', 'combined');

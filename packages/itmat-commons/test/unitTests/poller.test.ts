@@ -29,7 +29,7 @@ describe('Job scheduling', () => {
         return {
             id, name: id, type: enumJobType.LXD_MONITOR, status: enumJobStatus.PENDING,
             nextExecutionTime: Date.now() - 1000, period: null, priority: 0,
-            history: [], counter: 0, executor: null, data: null, parameters: null, metadata: {},
+            history: [], counter: 0, executor: null, data: null, parameters: null, metadata: { operation: 'state' },
             life: { createdTime: Date.now(), createdUser: 'test', deletedTime: null, deletedUser: null },
             ...overrides
         };
@@ -281,6 +281,96 @@ describe('Job scheduling', () => {
         expect(updated?.history.slice(0, -1)).toEqual(history);
         expect(updated?.history.at(-1)?.status).toBe(enumJobHistoryStatus.SUCCESS);
         expect(updated?.counter).toBe(1001);
+    });
+
+    it('does not dispatch when a delayed claim response has already expired', async () => {
+        const claim = jest.spyOn(jobs, 'findOneAndUpdate');
+        const action = jest.fn();
+        try {
+            claim.mockResolvedValueOnce({ ...job('late'), _id: new ObjectId(), claim: { id: 'lost', expiresAt: 0 } });
+            await poller(action).checkForJobs();
+            expect(action).not.toHaveBeenCalled();
+        } finally {
+            claim.mockRestore();
+        }
+    });
+
+    it('does not dispatch a mutation after losing the claim before marking it', async () => {
+        const claim = jest.spyOn(jobs, 'findOneAndUpdate');
+        const action = jest.fn();
+        try {
+            const due = { ...job('lost', { type: enumJobType.LXD }), _id: new ObjectId() };
+            const expiresAt = Date.now() + 300000;
+            await jobs.insertOne({ ...due, claim: { id: 'new', expiresAt } });
+            claim.mockResolvedValueOnce({ ...due, claim: { id: 'old', expiresAt } });
+            await poller(action).checkForJobs();
+            expect(action).not.toHaveBeenCalled();
+            expect((await jobs.findOne({ id: 'lost' }))?.claim).toEqual({ id: 'new', expiresAt });
+        } finally {
+            claim.mockRestore();
+        }
+    });
+
+    it.each([enumJobType.LXD, enumJobType.DMPAPI])('recovers %s before dispatch, but never replays a dispatched mutation', async type => {
+        await jobs.insertOne(job('once', { type }));
+        await scheduler().findNextJob();
+        await jobs.updateOne({ id: 'once' }, { $set: { 'claim.expiresAt': 0 } });
+        const action = jest.fn(async () => ({ successful: true }));
+        const replacement = poller(action);
+        const first = poller(async () => {
+            await jobs.updateOne({ id: 'once' }, { $set: { 'claim.expiresAt': 0 } });
+            await replacement.checkForJobs();
+            return { successful: true };
+        });
+        await first.checkForJobs();
+        expect(action).not.toHaveBeenCalled();
+        expect(await jobs.findOne({ id: 'once' })).toMatchObject({
+            status: enumJobStatus.ERROR, counter: 1,
+            history: [{ status: enumJobHistoryStatus.FAILED, errors: [expect.stringMatching(/outcome unknown/i)] }]
+        });
+    });
+
+    it('reschedules an interrupted sync-deletion without repeating the last attempt', async () => {
+        await jobs.insertOne(job('sync', {
+            period: 60000, metadata: { operation: 'sync-deletion' },
+            claim: { id: 'old', expiresAt: 0, dispatched: true }
+        }));
+        const action = jest.fn(async () => ({ successful: true }));
+        await poller(action).checkForJobs();
+        expect(action).not.toHaveBeenCalled();
+        const saved = await jobs.findOne({ id: 'sync' });
+        expect(saved).toMatchObject({ status: enumJobStatus.PENDING, counter: 1, history: [{ status: enumJobHistoryStatus.FAILED }] });
+        expect(saved?.nextExecutionTime).toBeGreaterThan(Date.now());
+        expect(saved?.claim).toBeUndefined();
+    });
+
+    it('keeps renewing during a slow result write and stops when it settles', async () => {
+        jest.useFakeTimers();
+        const claim = jest.spyOn(jobs, 'findOneAndUpdate');
+        const write = jest.spyOn(jobs, 'updateOne');
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const result = { acknowledged: true, matchedCount: 1, modifiedCount: 1, upsertedCount: 0, upsertedId: null };
+        try {
+            const expiresAt = Date.now() + 300000;
+            const due = { ...job('read', { metadata: { operation: 'state' } }), _id: new ObjectId(), claim: { id: 'lease', expiresAt } };
+            claim.mockResolvedValueOnce(due);
+            write.mockImplementationOnce(async () => { await gate; return result; }).mockResolvedValue(result);
+            const work = poller(async () => ({ successful: true })).checkForJobs();
+            await jest.advanceTimersByTimeAsync(300000);
+            expect(write).toHaveBeenLastCalledWith(expect.objectContaining({ 'claim.id': 'lease' }), {
+                $max: { 'claim.expiresAt': expiresAt + 300000 }
+            });
+            release();
+            await work;
+            await jest.advanceTimersByTimeAsync(100000);
+            expect(write).toHaveBeenCalledTimes(4);
+        } finally {
+            release();
+            write.mockRestore();
+            claim.mockRestore();
+            jest.useRealTimers();
+        }
     });
 
     it('recovers an expired claim and ignores completion by the previous owner', async () => {

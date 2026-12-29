@@ -8,8 +8,10 @@ const [command, name] = process.argv.slice(2);
 
 // Hold the real handlers at the LXD boundary until the probe releases each group.
 function mockLxd() {
-    const held = new Map([['LXD', []], ['LXD_MONITOR', []]]);
+    const held = new Map(['LXD', 'LXD_MONITOR', 'race', 'old', 'new'].map(group => [group, []]));
+    const calls = [];
     require('node:http').createServer((req, res) => {
+        if (req.url === '/calls') return res.end(JSON.stringify(calls));
         if (req.url.startsWith('/release/')) {
             const group = req.url.split('/').pop();
             for (const respond of held.get(group)) respond();
@@ -17,16 +19,120 @@ function mockLxd() {
             return res.end();
         }
         const respond = () => res.end(JSON.stringify({ metadata: { location: 'node', status: 'Running' } }));
-        const queue = held.get(req.method === 'PUT' ? 'LXD' : 'LXD_MONITOR');
-        if (queue && req.url.startsWith('/1.0/instances/')) queue.push(respond);
-        else respond();
+        if (req.url.startsWith('/1.0/instances/')) {
+            const id = req.url.split(/[/?]/)[3];
+            let group = req.method === 'PUT' ? 'LXD' : 'LXD_MONITOR';
+            if (id.startsWith('race-')) group = 'race';
+            if (id === 'stale' && req.url.includes('/state?')) group = held.has('old') && !held.get('old').length ? 'old' : 'new';
+            const queue = held.get(group);
+            calls.push({ id, worker: req.socket.remoteAddress, method: req.method, time: Date.now() });
+            if (id.startsWith('long-') && req.url.includes('/state?')) return setTimeout(respond, 9500);
+            if (queue) return queue.push(respond);
+        }
+        respond();
     }).listen(8090);
+}
+
+async function recovery(db, jobs, until) {
+    const instances = db.collection(config.database.collections.instance_collection);
+    const calls = () => fetch(config.lxdEndpoint + '/calls').then(res => res.json());
+    const pending = { status: 'PENDING', nextExecutionTime: 1, period: null, priority: 1, counter: 0, history: [] };
+    const start = id => ({ ...pending, id, type: 'LXD', metadata: { operation: 'start', instanceId: id } });
+    const monitor = id => ({ ...pending, id, type: 'LXD_MONITOR', metadata: { operation: 'state', userId: id } });
+    const finished = { status: 'FINISHED', counter: 1, history: { $size: 1 }, claim: { $exists: false } };
+    async function seed(batch) {
+        await instances.insertMany(batch.map(({ id }) => ({ id, name: id, userId: id })));
+        await jobs.insertMany(batch);
+    }
+    if (command === 'renewal') {
+        await fetch(config.lxdEndpoint + '/release/LXD_MONITOR');
+        // Several short reads keep one real handler busy beyond the 100s renewal tick.
+        await instances.insertMany(Array.from({ length: 12 }, (_, i) => ({
+            id: 'long-' + i, name: 'long-' + i, userId: 'long'
+        })));
+        const begin = Date.now();
+        await jobs.insertOne(monitor('long'));
+        await until(() => jobs.findOne({ id: 'long', claim: { $exists: true } }));
+        const { claim } = await jobs.findOne({ id: 'long' });
+        await until(() => jobs.findOne({ id: 'long', 'claim.id': claim.id, 'claim.expiresAt': { $gt: claim.expiresAt } }), 575);
+        const elapsed = Date.now() - begin;
+        await until(() => jobs.findOne({ id: 'long', ...finished }), 175);
+        const reads = await calls();
+        assert.equal(reads.length, 24);
+        assert.equal(new Set(reads.map(call => call.worker)).size, 1);
+        console.log('OK: original owner renewed by', elapsed, 'ms, finished in', Date.now() - begin, 'ms');
+        return;
+    }
+    if (command === 'race') {
+        const batch = Array.from({ length: 24 }, (_, i) => start('race-' + i));
+        const counts = async () => (await db.admin().serverStatus()).metrics.commands;
+        const before = await counts();
+        const begin = Date.now();
+        await seed(batch);
+        const requests = async () => (await calls()).filter(call => call.id.startsWith('race-'));
+        await until(async () => (await requests()).length >= 2);
+        await fetch(config.lxdEndpoint + '/release/race');
+        await until(async () => await jobs.countDocuments({ id: /^race-/, ...finished }) === batch.length);
+        const starts = await requests();
+        assert(starts.every(call => call.method === 'PUT'));
+        assert.deepEqual(starts.map(c => c.id).sort(), batch.map(j => j.id).sort());
+        assert.equal(new Set(starts.map(c => c.worker)).size, 2);
+        const after = await counts();
+        console.log('OK: 2 workers, 24 unique starts, queue to PUT (first/last ms):',
+            starts[0].time - begin, starts.at(-1).time - begin, 'findAndModify calls:', after.findAndModify.total - before.findAndModify.total,
+            'updates:', after.update.total - before.update.total);
+        return;
+    }
+    if (command === 'stale') {
+        await seed([monitor('stale')]);
+        const heldReads = async () => (await calls()).filter(call => call.id === 'stale');
+        await until(async () => (await heldReads()).length === 2);
+        const original = await jobs.findOne({ id: 'stale' });
+        await jobs.updateOne({ id: 'stale' }, { $set: { 'claim.expiresAt': 0 } });
+        await until(async () => (await heldReads()).length === 4);
+        const replacement = await jobs.findOne({ id: 'stale' });
+        assert.notEqual(replacement.claim.id, original.claim.id);
+        await fetch(config.lxdEndpoint + '/release/old');
+        // Both workers have one slot. A new job proves that the old worker finished its write.
+        await seed([start('barrier')]);
+        await until(() => jobs.findOne({ id: 'barrier', ...finished }));
+        assert(await jobs.findOne({ id: 'stale', 'claim.id': replacement.claim.id, counter: 0, history: [] }));
+        await fetch(config.lxdEndpoint + '/release/new');
+        await until(() => jobs.findOne({ id: 'stale', ...finished }));
+        console.log('OK: stale completion could not overwrite the new claim; replacement finished once');
+        return;
+    }
+    if (command === 'interrupt') {
+        await seed([start('sent'), monitor('recover')]);
+        await until(async () => (await calls()).length === 2);
+        return;
+    }
+    if (command === 'recover') {
+        for (const group of ['LXD', 'LXD_MONITOR']) await fetch(config.lxdEndpoint + '/release/' + group);
+        await seed([start('ready')]);
+        await until(() => jobs.findOne({ id: 'ready', ...finished }));
+        assert.equal(await jobs.countDocuments({ claim: { $exists: true } }), 2);
+        assert.equal((await calls()).length, 3);
+        const expired = await jobs.updateMany({ id: { $in: ['sent', 'recover'] } }, { $set: { 'claim.expiresAt': 0 } });
+        assert.equal(expired.modifiedCount, 2);
+        await until(() => jobs.findOne({ id: 'recover', ...finished }));
+        await until(() => jobs.findOne({ id: 'sent', counter: 1 }));
+        const sent = await jobs.findOne({ id: 'sent' });
+        const puts = (await calls()).filter(call => call.id === 'sent' && call.method === 'PUT').length;
+        console.log('Recovery: monitor finished, interrupted start:', sent.status, 'PUTs:', puts);
+        assert.equal(puts, 1);
+        assert.equal(sent.status, 'ERROR');
+        assert.equal(sent.history.length, 1);
+        assert.match(sent.history[0].errors[0], /outcome unknown/i);
+        assert.equal(sent.claim, undefined);
+        return;
+    }
 }
 
 async function check() {
     const mongo = new MongoClient(config.database.mongo_url, { serverSelectionTimeoutMS: 15000 });
-    async function until(callback) {
-        for (let i = 0; i < 100; i++) {
+    async function until(callback, attempts = 100) {
+        for (let i = 0; i < attempts; i++) {
             if (await callback()) return;
             await sleep(200);
         }
@@ -40,6 +146,8 @@ async function check() {
             const storage = new Client({ ...config.objectStore, endPoint: config.objectStore.host });
             await until(() => storage.listBuckets().catch(() => false));
             for (const collection of Object.values(config.database.collections)) await db.createCollection(collection);
+        } else if (['interrupt', 'recover', 'race', 'stale', 'renewal'].includes(command)) {
+            await recovery(db, jobs, until);
         } else if (command === 'policy') {
             const instances = db.collection(config.database.collections.instance_collection);
             const actions = ['start1', 'start2', 'start3'];
