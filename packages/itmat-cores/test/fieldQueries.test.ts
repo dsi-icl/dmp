@@ -19,6 +19,7 @@ const metadataReads: string[] = [];
 const roleProjections: unknown[] = [];
 const metadataProjections: unknown[] = [];
 const fieldQueries: unknown[] = [];
+const fieldSorts: unknown[] = [];
 const fieldLimits: unknown[] = [];
 const fieldProjections: unknown[] = [];
 const fieldResults: unknown[] = [];
@@ -83,6 +84,7 @@ beforeAll(async () => {
         }
         if (command['aggregate'] === 'fields') {
             fieldQueries.push(command['pipeline'][0].$match);
+            fieldSorts.push(command['pipeline'].find((stage: Record<string, unknown>) => '$sort' in stage)?.$sort);
             fieldProjections.push(command['pipeline'][1].$project);
             fieldLimits.push(command['pipeline'][2].$limit);
         }
@@ -105,6 +107,7 @@ beforeEach(() => {
     roleProjections.length = 0;
     metadataProjections.length = 0;
     fieldQueries.length = 0;
+    fieldSorts.length = 0;
     fieldLimits.length = 0;
     fieldProjections.length = 0;
     fieldResults.length = 0;
@@ -149,6 +152,7 @@ test('limits dictionary reads to the requested IDs without granting access to hi
     const rows = await core.getDataLatest(requester, 'study', ids);
     expect(rows.map(row => row.fieldId)).toEqual(['visible1', 'visible0']);
     expect(fieldProjections).toEqual([undefined, undefined]);
+    expect(fieldSorts).toEqual([{ 'life.createdTime': -1 }, { 'life.createdTime': -1 }]);
     expect(fieldQueries).toHaveLength(2);
     for (const match of fieldQueries) {
         expect(match).toMatchObject({ $and: expect.arrayContaining([{ fieldId: { $in: ids } }]) });
@@ -287,6 +291,7 @@ test('trims definitions before sorting only for unbounded query reads', async ()
     const fields = await core.getStudyFields(requester, 'study');
     expect(fields[0]).toMatchObject({ studyId: 'study', dataVersion: 'v1' });
     expect(fieldProjections[1]).toBeUndefined();
+    expect(fieldSorts).toEqual([{ 'life.createdTime': -1 }, { 'fieldId': 1, 'life.createdTime': -1 }]);
 });
 
 test('skips dictionary and data reads for an empty selection', async () => {
@@ -353,7 +358,7 @@ test.each(['data', 'cold', 'latest'])('drops unused metadata before grouping mul
     expect(pipeline[group - 1]).toMatchObject({ $project: { _id: 0, id: 0, metadata: 0 } });
 });
 
-test('a single-field lookup does not fall back to an older live definition', async () => {
+test('single-field and full dictionary reads do not fall back to an older live definition', async () => {
     const fields = client.db().collection('fields');
     const field = { studyId: 'study', fieldId: 'visibleRetired', dataVersion: 'v1' };
     await fields.insertMany([
@@ -362,7 +367,11 @@ test('a single-field lookup does not fall back to an older live definition', asy
     ]);
     try {
         expect(await core.getStudyFields(requester, 'study', 'v1', [field.fieldId])).toEqual([]);
-        expect(fieldLimits).toEqual([1]);
+        const dictionary = await core.getStudyFields(requester, 'study', 'v1');
+        expect(dictionary).toHaveLength(104);
+        expect(dictionary.map(entry => entry.fieldId)).not.toContain(field.fieldId);
+        expect(fieldLimits).toEqual([1, undefined]);
+        expect(fieldSorts).toEqual([{ 'life.createdTime': -1 }, { 'fieldId': 1, 'life.createdTime': -1 }]);
     } finally {
         await fields.deleteMany(field);
     }

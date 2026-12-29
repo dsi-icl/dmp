@@ -198,7 +198,8 @@ export class DataCore {
         },
         // Trim unbounded dictionary reads before sorting. Keep indexed lookups for explicit selections.
         ...(view === 'query' && !selectedFields ? [{ $project: { _id: 0, fieldId: 1, dataType: 1, properties: 1, life: 1 } }] : []),
-        { $sort: { 'life.createdTime': -1 } },
+        // $first only needs newest-first order within each field. Full reads can follow the study/field/time index.
+        { $sort: view === 'full' && !selectedFields ? { 'fieldId': 1, 'life.createdTime': -1 } : { 'life.createdTime': -1 } },
         ...(selectedFields?.length === 1 ? [{ $limit: 1 }] : []),
         {
             $group: {
