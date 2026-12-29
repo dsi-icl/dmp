@@ -859,93 +859,65 @@ export class DataCore {
                 enumCoreErrors.NOT_LOGGED_IN
             );
         }
-        const roles = await this.permissionCore.getDataRoles(requester, studyId);
-        if (roles.length === 0) {
-            throw new CoreError(
-                enumCoreErrors.NO_PERMISSION_ERROR,
-                enumCoreErrors.NO_PERMISSION_ERROR
-            );
-        }
+        const resolveView = async () => {
+            const roles = await this.permissionCore.getDataRoles(requester, studyId);
+            if (!roles.length) {
+                throw new CoreError(enumCoreErrors.NO_PERMISSION_ERROR, enumCoreErrors.NO_PERMISSION_ERROR);
+            }
+            const projection = dataVersion === undefined ? versionProjection : existenceProjection;
+            const study = await this.requireStudy(studyId, useCache ? {
+                ...projection, 'metadata.fileListRevision': 1, 'metadata.fileListWriters': 1
+            } : projection);
+            await this.requireStudyConfig(studyId);
 
-        const study = await this.requireStudy(studyId, dataVersion === undefined ? versionProjection : existenceProjection);
-
-        await this.requireStudyConfig(studyId);
-
-        let fieldIds: string[] | undefined = selectedFieldIds;
-        let availableDataVersions: Array<string | null> = [];
-        if (dataVersion === null) {
-            availableDataVersions.push(null);
-        } else if (typeof dataVersion === 'string') {
-            availableDataVersions.push(dataVersion);
-        } else if (Array.isArray(dataVersion)) {
-            availableDataVersions.push(...dataVersion);
-        } else {
-            availableDataVersions = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
-            availableDataVersions.push(null);
-        }
-        let fields: QueryField[] | undefined;
-        if (!fieldIds) {
-            fields = await this.readQueryFields(roles, studyId, availableDataVersions);
-            fieldIds = fields.map(el => el.fieldId);
-        }
-        const readData = async () => {
-            const availableFields = fields ?? await this.readQueryFields(roles, studyId, availableDataVersions, fieldIds);
-            return this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields: availableFields, fromCold });
+            const dataVersions: Array<string | null> = dataVersion === undefined
+                ? [...(study.currentDataVersion === -1 ? [] : study.dataVersions.slice(0, study.currentDataVersion + 1)).map(version => version.id), null]
+                : Array.isArray(dataVersion) ? dataVersion : [dataVersion];
+            const fields = await this.readQueryFields(roles, studyId, dataVersions, selectedFieldIds);
+            const fieldIds = selectedFieldIds ?? fields.map(field => field.fieldId);
+            const keys = { query: 'getStudyData', requester: requester.id, studyId, fieldIds, dataVersions, aggregation, fromCold: !!fromCold };
+            // Data batches share the Files revision. Preserve field and pipeline order
+            // rather than letting computeHash normalize the arrays as unordered sets.
+            const hash = useCache && !study.metadata?.['fileListWriters'] ? this.utilsCore.computeHash(JSON.stringify({
+                ...keys, format: 2, roles, fields, revision: study.metadata?.['fileListRevision']
+            })) : undefined;
+            return { roles, fields, keys, hash };
         };
 
-        /** Check hash first */
-        let hash: string;
-        if (useCache) {
-            hash = this.utilsCore.computeHash({
-                query: 'getStudyData',
-                requester: requester.id,
-                studyId: studyId,
-                fieldIds: fieldIds,
-                dataVersion: dataVersion,
-                aggregation: aggregation
-            });
-            const hashedInfo = await this.db.collections.cache_collection.find({ 'keyHash': hash, 'life.deletedTime': null, 'status': enumCacheStatus.INUSE }).sort({ 'life.createdTime': -1 }).limit(1).toArray();
-            if (hashedInfo.length === 1 && !forceUpdate) {
-                return await getJsonFileContents(this.objStore, 'cache', hashedInfo[0].uri);
-            } else {
-                // raw data by the permission
-                const data = await readData();
-                // data transformation if aggregation is provided
-                const transformed = aggregation ? this.dataTransformationCore.transformationAggregate(data as unknown as IDataTransformationClipArray, aggregation) : data;
-                // write to minio and cache collection
-                const info = await convertToBufferAndUpload(this.fileCore, requester, { data: data });
-                const newHashInfo = {
-                    id: uuid(),
-                    keyHash: hash,
-                    uri: info.uri,
-                    life: {
-                        createdTime: Date.now(),
-                        createdUser: requester.id,
-                        deletedTime: null,
-                        deletedUser: null
-                    },
-                    status: enumCacheStatus.INUSE,
-                    keys: {
-                        query: 'getStudyData',
-                        requester: requester,
-                        studyId: studyId,
-                        fieldIds: fieldIds,
-                        dataVersions: availableDataVersions,
-                        aggregation: aggregation
-                    },
-                    type: enumCacheType.API,
-                    metadata: {}
-                };
-                await this.db.collections.cache_collection.insertOne(newHashInfo);
-                return transformed;
+        const read = async ({ roles, fields, keys }: Awaited<ReturnType<typeof resolveView>>) => {
+            const data = await this.readDataByRoles(requester, roles, studyId, keys.dataVersions, keys.fieldIds, { fields, fromCold });
+            return aggregation ? this.dataTransformationCore.transformationAggregate(data as unknown as IDataTransformationClipArray, aggregation) : data;
+        };
+
+        const view = await resolveView();
+        if (!view.hash) return read(view);
+        if (!forceUpdate) {
+            const hit = await this.db.collections.cache_collection.findOne({
+                'keyHash': view.hash, 'life.deletedTime': null, 'status': enumCacheStatus.INUSE
+            }, { sort: { 'life.createdTime': -1 }, projection: { uri: 1 } });
+            if (hit) {
+                const cached = await getJsonFileContents(this.objStore, 'cache', hit.uri);
+                // Permissions or a batch may have changed during a large object download.
+                const current = await resolveView();
+                return current.hash === view.hash ? cached['data'] as Awaited<ReturnType<typeof read>> : read(current);
             }
-        } else {
-            // raw data by the permission
-            const data = await readData();
-            // data transformation if aggregation is provided
-            const transformed = aggregation ? this.dataTransformationCore.transformationAggregate(data as unknown as IDataTransformationClipArray, aggregation) : data;
-            return transformed;
         }
+
+        const data = await read(view);
+        const current = await resolveView();
+        if (current.hash !== view.hash) return read(current);
+        const info = await convertToBufferAndUpload(this.fileCore, requester, { data });
+        await this.db.collections.cache_collection.insertOne({
+            id: uuid(),
+            keyHash: view.hash,
+            uri: info.uri,
+            life: { createdTime: Date.now(), createdUser: requester.id, deletedTime: null, deletedUser: null },
+            status: enumCacheStatus.INUSE,
+            keys: view.keys,
+            type: enumCacheType.API,
+            metadata: {}
+        });
+        return data;
     }
 
     /**
