@@ -1,5 +1,6 @@
 import { IFile, StudyFilesPageInput } from '@itmat-broker/itmat-types';
 import type { IDatabaseCollectionConfig } from '../database/database';
+import type { FileList, FileListCache } from './fileListCache';
 import dayjs from 'dayjs';
 
 type FileRow = Partial<IFile>;
@@ -10,9 +11,13 @@ export async function uploaderNames(db: IDatabaseCollectionConfig, files: FileRo
     for (const file of files) {
         if (file.life?.createdUser) ids.add(file.life.createdUser);
     }
-    const names = new Map<string, string>();
-    if (ids.size) {
-        const users = await db.users_collection.find({ id: { $in: [...ids] } },
+    return namesForIds(db, [...ids]);
+}
+
+async function namesForIds(db: IDatabaseCollectionConfig, ids: string[]) {
+    const names = new Map(ids.map(id => [id, id]));
+    if (ids.length) {
+        const users = await db.users_collection.find({ id: { $in: ids } },
             { projection: { _id: 0, id: 1, firstname: 1, lastname: 1 } }).toArray();
         for (const user of users) names.set(user.id, `${user.firstname} ${user.lastname}`);
     }
@@ -40,8 +45,19 @@ function sortValue(file: FileRow, input: StudyFilesPageInput, dateFormat?: Intl.
     }
 }
 
-export async function studyFilesPage(db: IDatabaseCollectionConfig, ids: string[], input: StudyFilesPageInput, runBatches: RunBatches) {
-    const { skip, limit, sortBy, statistics, timeZone = 'UTC' } = input;
+export async function studyFilesPage(db: IDatabaseCollectionConfig, references: () => Promise<{ value: unknown }[]>,
+    input: StudyFilesPageInput, runBatches: RunBatches, cache: FileListCache, key?: string) {
+    const cached = key && cache.get(key);
+    if (cached) {
+        const previous = cached.uploaders;
+        const current = previous && await namesForIds(db, [...previous.keys()]);
+        if (!previous || ![...previous].some(([id, name]) => current?.get(id) !== name)) {
+            const page = await hydrate(db, cached, input);
+            if (page.files.length === page.expected) return { files: page.files, total: cached.ids.length, totalSize: cached.totalSize, byMonth: [], byUser: [] };
+        }
+    }
+    const ids = [...new Set((await references()).map(row => String(row.value)))];
+    const { sortBy, statistics, timeZone = 'UTC' } = input;
     const keyword = input.search?.toLowerCase();
     // Rank lightweight rows across ALL authorized batches before hydrating just one page.
     const projection = {
@@ -87,11 +103,23 @@ export async function studyFilesPage(db: IDatabaseCollectionConfig, ids: string[
     const direction = (input.descending ?? (!sortBy || sortBy === 'uploadedTime')) ? -1 : 1;
     matches.sort((a, b) => a.value < b.value ? -direction : a.value > b.value ? direction :
         b.time - a.time || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    const pageIds = matches.slice(skip, skip + limit).map(match => match.id);
+    const list = { ids: matches.map(match => match.id), totalSize, uploaders: names };
+    const { files, expected } = await hydrate(db, list, input);
+    // REST uploads can publish the reference just before the file document.
+    if (key && rows.length === ids.length && files.length === expected) cache.set(key, list);
+    return {
+        files, total: matches.length, totalSize,
+        byMonth: Array.from(months, ([x, y]) => ({ x, y })).sort((a, b) => a.x.localeCompare(b.x)),
+        byUser: Array.from(users, ([userFullName, files]) => ({ userFullName, files }))
+    };
+}
+
+async function hydrate(db: IDatabaseCollectionConfig, list: FileList, { skip, limit }: StudyFilesPageInput) {
+    const pageIds = list.ids.slice(skip, skip + limit);
     const page = pageIds.length ? await db.files_collection.find({ id: { $in: pageIds } }, {
         projection: { '_id': 0, 'id': 1, 'fileName': 1, 'fileSize': 1, 'hash': 1, 'properties': 1, 'life.createdTime': 1, 'life.createdUser': 1 }
     }).toArray() : [];
-    const pageNames = names ?? await uploaderNames(db, page);
+    const pageNames = list.uploaders ?? await uploaderNames(db, page);
     const byId = new Map(page.map(file => [file.id, file]));
     const files: FileRow[] = [];
     for (const id of pageIds) {
@@ -100,9 +128,5 @@ export async function studyFilesPage(db: IDatabaseCollectionConfig, ids: string[
         if (file.life) file.life.createdUser = pageNames.get(file.life.createdUser) ?? file.life.createdUser;
         files.push(file);
     }
-    return {
-        files, total: matches.length, totalSize,
-        byMonth: Array.from(months, ([x, y]) => ({ x, y })).sort((a, b) => a.x.localeCompare(b.x)),
-        byUser: Array.from(users, ([userFullName, files]) => ({ userFullName, files }))
-    };
+    return { files, expected: pageIds.length };
 }

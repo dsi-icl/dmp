@@ -5,6 +5,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ObjectStore } from '@itmat-broker/itmat-commons';
 import { enumCacheStatus, enumConfigType, enumDataTypes, IUserWithoutToken } from '@itmat-broker/itmat-types';
 import { DataCore } from '../src/coreFunc/dataCore';
+import { FileListCache, withFileListWrite } from '../src/coreFunc/fileListCache';
 import { FileCore } from '../src/coreFunc/fileCore';
 import { PermissionCore } from '../src/coreFunc/permissionCore';
 import { DataTransformationCore } from '../src/coreFunc/transformationCore';
@@ -31,6 +32,7 @@ beforeAll(async () => {
         configs_collection: database.collection('configs'),
         field_dictionary_collection: database.collection('fields'),
         data_collection: database.collection('data'),
+        jobs_collection: database.collection('jobs'),
         cache_collection: database.collection('cache'),
         files_collection: database.collection('files'),
         users_collection: database.collection('users')
@@ -225,6 +227,27 @@ test('skips user lookups for raw files and checks roles again for the next reque
     await expect(core.getStudyFiles({ ...requester, id: 'other' }, 'study')).rejects.toThrow();
 });
 
+test('bounds the ID cache, evicts the least recently used key and does not renew stale entries', () => {
+    const cache = new FileListCache();
+    const list = { ids: ['a'], totalSize: 1 };
+    const time = jest.spyOn(Date, 'now').mockReturnValue(0);
+    try {
+        for (let i = 0; i < 128; i++) cache.set(String(i), list);
+        time.mockReturnValue(30_000);
+        expect(cache.get('0')).toBe(list);
+        cache.set('new', list);
+        expect(cache.get('1')).toBeUndefined();
+        expect(cache.get('0')).toBe(list);
+        cache.set('oversized', { ids: Array(20_000).fill('x'.repeat(1000)), totalSize: 1 });
+        expect(cache.get('oversized')).toBeUndefined();
+        time.mockReturnValue(60_000);
+        expect(cache.get('0')).toBeUndefined();
+        expect(cache.get('new')).toBe(list);
+    } finally {
+        time.mockRestore();
+    }
+});
+
 describe('study file pages', () => {
     const reader = { ...requester, id: 'page-reader' };
     const input = { studyId: 'study', fieldIds: ['visits', 'hidden'], skip: 0, limit: 1 };
@@ -261,6 +284,131 @@ describe('study file pages', () => {
         expect(await core.getStudyFilesPage(reader, { ...input, skip: 2 })).toMatchObject({ files: [{ id: 'c' }] });
         expect(await core.getStudyFilesPage(reader, { ...input, skip: 3 })).toMatchObject({ files: [], total: 3, totalSize: 66 });
         await expect(core.getStudyFilesPage({ ...reader, id: 'other' }, input)).rejects.toThrow();
+    });
+
+    test('reuses the global ranking across page sizes but always checks access', async () => {
+        const request = { ...input, sortBy: 'fileSize' as const };
+        await core.getStudyFilesPage(reader, request);
+        reads.length = 0;
+        expect(await core.getStudyFilesPage(reader, { ...request, skip: 1, limit: 2 })).toMatchObject({
+            total: 3, totalSize: 66, files: [{ id: 'c' }, { id: 'b' }]
+        });
+        expect(reads).toContain('roles');
+        expect(reads).not.toContain('data');
+        expect(reads.filter(name => name === 'files')).toHaveLength(1);
+        expect((await core.getStudyFilesPage(reader, { ...request, statistics: true })).byUser).toHaveLength(2);
+        expect(reads).toContain('data');
+    });
+
+    test('isolates identical roles by creator, rechecks property restrictions and rejects revoked access', async () => {
+        const roles = client.db().collection('roles');
+        const role = { users: reader.id };
+        const owner = { ...reader, id: 'owner' };
+        try {
+            await roles.updateOne(role, { $set: { users: [reader.id, owner.id] } });
+            expect(await core.getStudyFilesPage(reader, input)).toMatchObject({ totalSize: 66 });
+            expect(await core.getStudyFilesPage(owner, input)).toMatchObject({ totalSize: 154 });
+            await roles.updateOne(role, { $set: { 'dataPermissions.0.dataProperties.site': ['^B$'] } });
+            expect(await core.getStudyFilesPage(reader, input)).toMatchObject({ total: 1, totalSize: 99, files: [{ id: 'private' }] });
+            await roles.updateOne(role, { $set: { 'life.deletedTime': 1 } });
+            await expect(core.getStudyFilesPage(reader, input)).rejects.toThrow('NO_PERMISSION_ERROR');
+        } finally {
+            await roles.updateOne(role, { $set: { 'users': [reader.id], 'life.deletedTime': null, 'dataPermissions.0.dataProperties.site': ['^A$'] } });
+        }
+    });
+
+    test('does not return a cached page if permission is revoked mid-request', async () => {
+        await core.getStudyFilesPage(reader, input);
+        const roles = await core.permissionCore.getDataRoles(reader, input.studyId);
+        const access = jest.spyOn(core.permissionCore, 'getDataRoles')
+            .mockResolvedValueOnce(roles).mockResolvedValueOnce([]);
+        try {
+            reads.length = 0;
+            await expect(core.getStudyFilesPage(reader, input)).rejects.toThrow('NO_PERMISSION_ERROR');
+            expect(reads).not.toContain('data');
+        } finally {
+            access.mockRestore();
+        }
+    });
+
+    test('revalidates all candidate uploader names, field definitions and data versions', async () => {
+        const db = client.db();
+        const search = { ...input, search: 'renamed' };
+        const study = { id: input.studyId };
+        const field = { fieldId: 'visits' };
+        try {
+            expect((await core.getStudyFilesPage(reader, search)).total).toBe(0);
+            await db.collection('users').updateOne({ id: 'owner' }, { $set: { firstname: 'Renamed' } });
+            expect((await core.getStudyFilesPage(reader, search)).total).toBe(2);
+            expect((await core.getStudyFilesPage(reader, input)).total).toBe(3);
+            await db.collection('studies').updateOne(study, { $set: { currentDataVersion: 0, dataVersions: [{ id: 'v1' }] } });
+            expect(await core.getStudyFilesPage(reader, input)).toMatchObject({ total: 4, totalSize: 165 });
+            await db.collection('fields').updateOne(field, { $set: { dataType: enumDataTypes.INTEGER } });
+            expect((await core.getStudyFilesPage(reader, input)).total).toBe(0);
+        } finally {
+            await db.collection('users').updateOne({ id: 'owner' }, { $set: { firstname: 'File' } });
+            await db.collection('fields').updateOne(field, { $set: { dataType: enumDataTypes.FILE } });
+            await db.collection('studies').updateOne(study, { $set: { currentDataVersion: -1, dataVersions: [] } });
+        }
+    });
+
+    test('does not cache an incomplete REST upload before the file document exists', async () => {
+        const db = client.db();
+        const ref = { studyId: input.studyId, fieldId: 'visits', value: 'pending-file', properties: { site: 'A', visit: 100 }, life: { createdTime: 1 } };
+        const query = { ...input, search: 'incomplete' };
+        try {
+            await db.collection('data').insertOne(ref);
+            expect((await core.getStudyFilesPage(reader, query)).total).toBe(0);
+            await db.collection('files').insertOne({ id: ref.value, fileName: 'incomplete', fileSize: 20 });
+            expect(await core.getStudyFilesPage(reader, query)).toMatchObject({ total: 1, totalSize: 20 });
+        } finally {
+            await db.collection('data').deleteOne({ value: ref.value });
+            await db.collection('files').deleteOne({ id: ref.value });
+        }
+    });
+
+    test('invalidates other instances on same-count replacements and deletion', async () => {
+        const db = client.db();
+        const writer = { ...reader, id: 'writer' };
+        const writeCore = new DataCore(core.db, core.objStore, core.fileCore, core.permissionCore, core.utilsCore, core.dataTransformationCore);
+        const properties = { site: 'A', visit: 1 };
+        await db.collection('roles').insertOne({
+            studyId: input.studyId, users: [writer.id], studyRole: 'STUDY_MANAGER',
+            dataPermissions: [{ fields: ['^visits$'], permission: 7, includeUnVersioned: true }]
+        });
+        try {
+            expect((await core.getStudyFilesPage(reader, input)).totalSize).toBe(66);
+            await writeCore.uploadData(writer, input.studyId, [{ fieldId: 'visits', value: 'future', properties }]);
+            expect(await core.getStudyFilesPage(reader, input)).toMatchObject({ total: 3, totalSize: 154 });
+            await writeCore.deleteData(writer, input.studyId, 'visits', properties);
+            expect(await core.getStudyFilesPage(reader, input)).toMatchObject({ total: 2, totalSize: 55 });
+        } finally {
+            await db.collection('roles').deleteOne({ users: writer.id });
+            await withFileListWrite(core.db.collections, input.studyId, async () =>
+                db.collection('data').deleteMany({ 'life.createdUser': writer.id }));
+        }
+    });
+
+    test('bypasses overlapping writers and invalidates an off-page size even after partial failure', async () => {
+        const files = client.db().collection('files');
+        const write = async (size: number) => files.updateOne({ id: 'c' }, { $set: { fileSize: size } });
+        const total = async () => (await core.getStudyFilesPage(reader, input)).totalSize;
+        const guarded = async (op: () => Promise<unknown>) => withFileListWrite(core.db.collections, input.studyId, op);
+        try {
+            expect(await total()).toBe(66);
+            await expect(guarded(async () => {
+                await guarded(async () => write(123));
+                expect(await total()).toBe(166);
+                await write(223);
+                throw new Error('partial write');
+            })).rejects.toThrow('partial write');
+            expect(await total()).toBe(266);
+            reads.length = 0;
+            expect(await total()).toBe(266);
+            expect(reads).not.toContain('data');
+        } finally {
+            await guarded(async () => write(23));
+        }
     });
 
     test('sorts globally and searches literal text in names and arbitrary property values before paging', async () => {

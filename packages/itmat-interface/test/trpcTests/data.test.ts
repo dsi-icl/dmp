@@ -1389,6 +1389,14 @@ if (global.hasMinio) {
             expect(first.body.result.data).toMatchObject({ total: 1, totalSize: 3, files: [{ fileName: 'study.csv' }] });
             expect(first.body.result.data.files[0]).not.toHaveProperty('uri');
             expect((await page(1, 1)).body.result.data).toMatchObject({ total: 1, totalSize: 3, files: [] });
+            const replacement = await authorisedUser.post('/trpc/data.uploadStudyFileData')
+                .field('studyId', study.id).field('fieldId', '1').field('properties', '{}')
+                .attach('file', Buffer.from('abcde'), 'study.csv');
+            expect(replacement.status).toBe(200);
+            expect(replacement.body.result.data.id).not.toBe(upload.body.result.data.id);
+            expect((await page(0, 1)).body.result.data).toMatchObject({
+                total: 1, totalSize: 5, files: [{ id: replacement.body.result.data.id, fileName: 'study.csv' }]
+            });
             for (const [skip, limit] of [[-1, 10], [0, 0], [0, 101], [0, 1.5]]) {
                 expect((await page(skip, limit)).status).toBe(400);
             }

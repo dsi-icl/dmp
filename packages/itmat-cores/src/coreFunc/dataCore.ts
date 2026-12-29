@@ -1,6 +1,7 @@
 import { IField, enumDataTypes, ICategoricalOption, IValueVerifier, IGenericResponse, enumConfigType, defaultSettings, IAST, enumConditionOps, enumFileTypes, enumFileCategories, IFieldProperty, IFile, IData, enumASTNodeTypes, IRole, IStudyConfig, enumCoreErrors, IUserWithoutToken, CoreError, enumDataAtomicPermissions, enumDataTransformationOperation, enumCacheStatus, enumCacheType, FileUpload, enumStudyRoles, enumJobStatus, IDataSetSummary, StudyFilesPageInput } from '@itmat-broker/itmat-types';
 import { DataCounts, invalidateStudySummary, scheduleStudySummary, studySummary, summaryId } from './studySummary';
 import { studyFilesPage, uploaderNames } from './studyFilesPage';
+import { FileListCache, withFileListWrite } from './fileListCache';
 import { v4 as uuid } from 'uuid';
 import { DBType } from '../database/database';
 import { FileCore } from './fileCore';
@@ -96,6 +97,7 @@ async function runQueryBatches(count: number, query: (index: number) => Promise<
 }
 
 export class DataCore {
+    private readonly fileLists = new FileListCache();
     db: DBType;
     objStore: ObjectStore;
     fileCore: FileCore;
@@ -637,7 +639,8 @@ export class DataCore {
         const response: IGenericResponse[] = [];
         let bulk = this.db.collections.data_collection.initializeUnorderedBulkOp();
         // An unordered bulk can partially succeed even if execute rejects.
-        const flush = async () => bulk.execute().finally(async () => invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id));
+        const flush = async () => withFileListWrite(this.db.collections, studyId, async () => bulk.execute())
+            .finally(async () => invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id));
         const keysThisMillisecond = new Set<string>();
         let createdTime = Date.now();
         let counter = -1; // index of the data
@@ -997,9 +1000,24 @@ export class DataCore {
     }
 
     public async getStudyFilesPage(requester: IUserWithoutToken | undefined, input: StudyFilesPageInput) {
-        const { references } = await this.studyFileScope(requester, input.studyId, input.fieldIds);
-        const ids = new Set((await references()).map(row => String(row.value)));
-        return studyFilesPage(this.db.collections, [...ids], input, runQueryBatches);
+        const { skip, limit, ...query } = input;
+        const resolve = async () => {
+            const scope = await this.studyFileScope(requester, input.studyId, input.fieldIds);
+            const fields = await scope.readFields();
+            // MongoDB $group does not guarantee dictionary order.
+            fields.sort((a, b) => a.fieldId < b.fieldId ? -1 : a.fieldId > b.fieldId ? 1 : 0);
+            const key = input.statistics || scope.writers ? undefined : JSON.stringify([
+                scope.requester.id, scope.roles, query, scope.versions, fields, scope.revision
+            ]);
+            return { key, references: async () => scope.references(fields) };
+        };
+        const { key, references } = await resolve();
+        const page = await studyFilesPage(this.db.collections, references, input, runQueryBatches, this.fileLists, key);
+        if (!key) return page;
+        // Never reuse a result from the old scope if access or data changed during the read.
+        const current = await resolve();
+        if (current.key === key) return page;
+        return studyFilesPage(this.db.collections, current.references, input, runQueryBatches, this.fileLists);
     }
 
     private async studyFileScope(requester: IUserWithoutToken | undefined, studyId: string,
@@ -1021,31 +1039,28 @@ export class DataCore {
             );
         }
 
-        const study = await this.requireStudy(studyId, dataVersion === undefined ? versionProjection : existenceProjection);
-
+        const study = await this.requireStudy(studyId, dataVersion === undefined ? {
+            ...versionProjection, 'metadata.fileListRevision': 1, 'metadata.fileListWriters': 1
+        } : existenceProjection);
         await this.requireStudyConfig(studyId);
 
-        const references = async () => {
-            let availableDataVersions: Array<string | null> = [];
-            if (dataVersion === null) {
-                availableDataVersions.push(null);
-            } else if (typeof dataVersion === 'string') {
-                availableDataVersions.push(dataVersion);
-            } else if (Array.isArray(dataVersion)) {
-                availableDataVersions.push(...dataVersion);
-            } else {
-                availableDataVersions = (study.currentDataVersion === -1 ? [] : study.dataVersions.filter((__unused__el, index) => index <= study.currentDataVersion)).map(el => el.id);
-                availableDataVersions.push(null);
-            }
-            const fields = await this.readQueryFields(roles, studyId, availableDataVersions, selectedFieldIds, 'files');
+        const versions: Array<string | null> = dataVersion === undefined
+            ? [...study.dataVersions.slice(0, study.currentDataVersion + 1).map(version => version.id), null]
+            : Array.isArray(dataVersion) ? dataVersion : [dataVersion];
+        const readFields = async () => this.readQueryFields(roles, studyId, versions, selectedFieldIds, 'files');
+        const references = async (selected?: QueryField[]) => {
+            const fields = selected ?? await readFields();
             const fileFieldIds = new Set(fields.map(field => field.fieldId));
             const fieldIds = selectedFieldIds ? selectedFieldIds.filter(id => fileFieldIds.has(id)) : [...fileFieldIds];
             if (fieldIds.length === 0) {
                 return [];
             }
-            return this.readDataByRoles(requester, roles, studyId, availableDataVersions, fieldIds, { fields, mode: 'fileReferences' });
+            return this.readDataByRoles(requester, roles, studyId, versions, fieldIds, { fields, mode: 'fileReferences' });
         };
-        return { roles, references, requester };
+        return {
+            roles, references, requester, versions, readFields,
+            revision: study.metadata?.['fileListRevision'], writers: study.metadata?.['fileListWriters']
+        };
     }
 
     private async readStudyFiles(user: IUserWithoutToken | undefined, studyId: string, options: {
@@ -1326,7 +1341,7 @@ export class DataCore {
         await this.requireStudy(studyId, existenceProjection);
 
         await this.permissionCore.checkFieldOrDataPermission(requester, studyId, { fieldId: fieldId, properties: properties }, enumDataAtomicPermissions.DELETE);
-        await this.db.collections.data_collection.insertOne({
+        await withFileListWrite(this.db.collections, studyId, async () => this.db.collections.data_collection.insertOne({
             id: uuid(),
             studyId: studyId,
             fieldId: fieldId,
@@ -1340,7 +1355,7 @@ export class DataCore {
                 deletedUser: requester.id
             },
             metadata: {}
-        });
+        }));
         await invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id);
         return makeGenericResponse(undefined, undefined, undefined, 'Data deleted.');
     }
