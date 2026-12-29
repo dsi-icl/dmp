@@ -4,6 +4,31 @@
 
 The project is meant to be used as part of a Docker/Kubernetes container deployment.
 
+### Docker deployment roles
+
+A single image supports both layouts. Existing commands, config mounts and ports work unchanged.
+Leave `DMP_ROLE` unset (or set it to `all`) to run the HTTP service and Job Executor together.
+
+To split them, use the **same image version** and the same project's configuration, network,
+MongoDB and MinIO. Only the server publishes the HTTP port. For example, with a local
+`dmp:release` image and a configured `/opt/dmp/config/config.json` listening on port 3080:
+
+```sh
+docker run -d --name dmp-server --network dmp --restart always \
+  -v /opt/dmp/config:/itmat-base/config -e DMP_ROLE=server -p 80:3080 dmp:release
+docker run -d --name dmp-executor --network dmp --restart always \
+  -v /opt/dmp/config:/itmat-base/config -e DMP_ROLE=executor dmp:release
+```
+
+- `server` serves the UI, API and WebSockets without polling jobs. Queued jobs wait if the executor is offline.
+- `executor` polls the project's existing jobs collection without opening an HTTP listener. Set CPU and memory limits per container as needed; MongoDB load is still shared.
+- Other values fail startup. For migration, stop the combined container before starting the pair. To roll back, stop both split containers and restart the original command. Allow enough stop time for in-flight jobs (for example, `docker stop -t 300 dmp-executor`); forced termination cannot guarantee completion. Start with one executor per project.
+
+To smoke-test both modes locally, run `node scripts/test-docker-roles.cjs dmp:release` with Docker access.
+The script uses the local image and the two fixture images pinned in the script (pull those first).
+It creates an internal network, temporary MongoDB and MinIO, and removes the test containers on exit.
+It does not use a deployed configuration or a live LXD cluster.
+
 ## Local development
 
 ### Requirements
