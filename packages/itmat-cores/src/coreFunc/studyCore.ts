@@ -6,6 +6,7 @@ import { PermissionCore } from './permissionCore';
 import { v4 as uuid } from 'uuid';
 import { FileCore } from './fileCore';
 import { makeGenericResponse } from '../utils';
+import { invalidateStudySummary } from './studySummary';
 
 export class StudyCore {
     db: DBType;
@@ -408,7 +409,7 @@ export class StudyCore {
             $set: {
                 dataVersion: newDataVersionId
             }
-        });
+        }).finally(async () => invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id));
         // update field
         const resField = await this.db.collections.field_dictionary_collection.updateMany({
             studyId: studyId,

@@ -321,6 +321,12 @@ export class DataRouter {
             })).mutation(async (opts) => {
                 return await this.dataCore.deleteFile(opts.ctx.req.user, opts.input.fileId, opts.input.studyId);
             }),
+            getStudyDashboardSummary: this.baseProcedure.input(z.object({ studyId: z.string() })).query(async (opts) => {
+                return this.dataCore.getStudyDashboardSummary(opts.ctx.req.user, opts.input.studyId);
+            }),
+            refreshStudyDashboardSummary: this.baseProcedure.input(z.object({ studyId: z.string() })).mutation(async (opts) => {
+                return this.dataCore.refreshStudyDashboardSummary(opts.ctx.req.user, opts.input.studyId);
+            }),
             /**
              * Get the summary of a study.
              *

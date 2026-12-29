@@ -173,6 +173,25 @@ async function check() {
             await until(async () => await jobs.countDocuments({ ...finished, id: { $in: ['monitor1', 'monitor2'] } }) === 2);
             assert(await instances.findOne({ id: 'slow', 'lxdState.status': 'Running' }));
             assert(await jobs.findOne({ id: 'unassigned', status: 'PENDING', counter: 0, claim: { $exists: false } }));
+        } else if (command === 'summary') {
+            const studyId = 'fixture';
+            const id = 'study-summary:' + studyId;
+            const life = { createdUser: 'uploader' };
+            await db.collection(config.database.collections.data_collection).insertMany([
+                { studyId, value: null, life }, { studyId, value: 10, dataVersion: 1, life },
+                { studyId: 'other', value: 1, life }
+            ]);
+            await jobs.insertOne({
+                id, type: 'STUDY_SUMMARY', status: 'PENDING', nextExecutionTime: 1, period: null,
+                priority: -1, counter: 0, history: [], metadata: { studyId, revision: 1 }
+            });
+            await until(() => jobs.findOne({ id, status: 'FINISHED', counter: 1, claim: { $exists: false } }));
+            const { counts } = (await jobs.findOne({ id })).metadata;
+            assert.equal(counts.numberOfDataRecords, 2);
+            assert.equal(counts.numberOfVersionedAdds, 1);
+            assert.equal(counts.numberOfUnversionedDeletes, 1);
+            assert.deepEqual(counts.dataByUploaders, [{ userId: 'uploader', count: 2 }]);
+            assert(await jobs.findOne({ id: 'unassigned', status: 'PENDING', counter: 0, claim: { $exists: false } }));
         } else if (command === 'enqueue') {
             await jobs.insertOne({
                 id: name, type: 'LXD_MONITOR', status: 'PENDING', nextExecutionTime: 1, period: null,

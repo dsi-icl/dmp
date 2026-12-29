@@ -3,24 +3,35 @@ import css from './tabContent.module.css';
 import { trpc } from '../../../../utils/trpc';
 import { Button, Card, Col, Divider, Form, Input, List, Row, Statistic, Tooltip, message } from 'antd';
 import dayjs from 'dayjs';
-import { IDataSetSummary, IStudy } from '@itmat-broker/itmat-types';
+import { enumJobStatus, IDataSetSummary, IStudy } from '@itmat-broker/itmat-types';
 import { ResponsivePieCanvas } from '@nivo/pie';
 import { ResponsiveCalendar } from '@nivo/calendar';
 
 export const DashboardTabContent: FunctionComponent<{ study: IStudy }> = ({ study }) => {
-    const getStudyDataSummary = trpc.data.getStudyDataSummary.useQuery({ studyId: study.id, useCache: false });
+    const utils = trpc.useUtils();
+    const input = { studyId: study.id };
+    const dashboard = trpc.data.getStudyDashboardSummary.useQuery(input, {
+        refetchInterval: (data, query) => data?.status === enumJobStatus.PENDING && query.state.status !== 'error' ? 5000 : false
+    });
+    const refresh = trpc.data.refreshStudyDashboardSummary.useMutation({
+        onSuccess: async (_, variables) => utils.data.getStudyDashboardSummary.invalidate(variables),
+        onError: () => { void message.error('Could not request a summary refresh. Please try again.'); }
+    });
 
-    if (getStudyDataSummary.isLoading) {
+    if (dashboard.isLoading) {
         return <div className={css.tab_page_wrapper}>
             Loading...
         </div>;
     }
-    if (getStudyDataSummary.isError) {
+    if (dashboard.isError) {
         return <div className={css.tab_page_wrapper}>
-            An error occured.
+            Could not load the study summary. <Button onClick={() => void dashboard.refetch()}>Retry</Button>
         </div>;
     }
 
+    const { summary, updatedAt, status } = dashboard.data;
+    const pending = status === enumJobStatus.PENDING;
+    const failed = status === enumJobStatus.ERROR;
     return <div className={`${css.tab_page_wrapper} fade_in`}>
         <div className={css.page_container}>
             <List
@@ -32,14 +43,20 @@ export const DashboardTabContent: FunctionComponent<{ study: IStudy }> = ({ stud
                                 <div>Meta</div>
                             </div>
                         </div>
-                        <div>
+                        <div role="status">
+                            {updatedAt !== null && <span>Summary as of {dayjs(updatedAt).format('YYYY-MM-DD HH:mm:ss')}. </span>}
+                            {failed && <span>Summary refresh failed. </span>}
+                            {pending ? (summary ? 'Refreshing summary…' : 'Preparing summary…') :
+                                <Button loading={refresh.isLoading} onClick={() => refresh.mutate(input)}>
+                                    {failed ? 'Retry' : 'Refresh summary'}
+                                </Button>}
                         </div>
                     </div>
                 }
             >
-                <List.Item>
-                    <MetaBlock study={study} dataSummary={getStudyDataSummary.data} />
-                </List.Item>
+                {summary && <List.Item>
+                    <MetaBlock study={study} dataSummary={summary} />
+                </List.Item>}
             </List><br />
             <List
                 header={
@@ -56,7 +73,7 @@ export const DashboardTabContent: FunctionComponent<{ study: IStudy }> = ({ stud
                 }
             >
                 <List.Item>
-                    <DataVersionBlock study={study} dataSummary={getStudyDataSummary.data} />
+                    <DataVersionBlock study={study} dataSummary={summary} />
                 </List.Item>
             </List>
         </div>;
@@ -86,7 +103,7 @@ export const MetaBlock: FunctionComponent<{ study: IStudy, dataSummary: IDataSet
         label: 'Others',
         value: 0
     }];
-    dataSummary.dataByUploaders.sort((a, b) => b.count - a.count).forEach((el, index) => {
+    [...dataSummary.dataByUploaders].sort((a, b) => b.count - a.count).forEach((el, index) => {
         if (index < 10) {
             const user = getUsers.data.find(user => user.id === el.userId);
             dataByUploaders.push({
@@ -107,7 +124,7 @@ export const MetaBlock: FunctionComponent<{ study: IStudy, dataSummary: IDataSet
     }];
 
     const totalUsers = dataSummary.dataByUsers.reduce((a, c) => a + c.count, 0);
-    dataSummary.dataByUsers.sort((a, b) => b.count - a.count).forEach((el, index) => {
+    [...dataSummary.dataByUsers].sort((a, b) => b.count - a.count).forEach((el, index) => {
         if (index < 10) {
             const user = getUsers.data.find(user => user.id === el.userId);
             dataByUsers.push({
@@ -242,10 +259,13 @@ export const MetaBlock: FunctionComponent<{ study: IStudy, dataSummary: IDataSet
 };
 
 
-export const DataVersionBlock: FunctionComponent<{ study: IStudy, dataSummary: IDataSetSummary }> = ({ study, dataSummary }) => {
+export const DataVersionBlock: FunctionComponent<{ study: IStudy, dataSummary: IDataSetSummary | null }> = ({ study, dataSummary }) => {
     const [form] = Form.useForm();
+    const utils = trpc.useUtils();
     const createStudyDataVersion = trpc.study.createDataVersion.useMutation({
-        onSuccess: () => {
+        onSuccess: (_, { studyId }) => {
+            void utils.study.getStudies.invalidate({ studyId });
+            void utils.data.getStudyDashboardSummary.invalidate({ studyId });
             void message.success('Data version created successfully');
         },
         onError: () => {
@@ -297,18 +317,18 @@ export const DataVersionBlock: FunctionComponent<{ study: IStudy, dataSummary: I
             <Divider>Data Summaries</Divider>
             <Row gutter={16}><br />
                 <Col span={12}>
-                    <Statistic title={<div style={{ backgroundColor: '#39F848' }}>Versioned Data</div>} value={dataSummary.numberOfVersionedRecords} />
+                    <Statistic title={<div style={{ backgroundColor: '#39F848' }}>Versioned Data</div>} value={dataSummary?.numberOfVersionedRecords ?? '—'} />
                 </Col>
                 <Col span={12}>
-                    <Statistic title={<div style={{ backgroundColor: '#39F848' }}>Versioned Fields</div>} value={dataSummary.numberOfVersionedFields} />
+                    <Statistic title={<div style={{ backgroundColor: '#39F848' }}>Versioned Fields</div>} value={dataSummary?.numberOfVersionedFields ?? '—'} />
                 </Col>
             </Row><br />
             <Row gutter={16}><br />
                 <Col span={12}>
-                    <Statistic title={<div style={{ backgroundColor: '#ff9b9b' }}>Unversioned Data</div>} value={dataSummary.numberOfUnversionedRecords} />
+                    <Statistic title={<div style={{ backgroundColor: '#ff9b9b' }}>Unversioned Data</div>} value={dataSummary?.numberOfUnversionedRecords ?? '—'} />
                 </Col>
                 <Col span={12}>
-                    <Statistic title={<div style={{ backgroundColor: '#ff9b9b' }}>Unversioned Fields</div>} value={dataSummary.numberOfUnversionedFields} />
+                    <Statistic title={<div style={{ backgroundColor: '#ff9b9b' }}>Unversioned Fields</div>} value={dataSummary?.numberOfUnversionedFields ?? '—'} />
                 </Col>
             </Row>
             <Divider>Create New Data Version</Divider>

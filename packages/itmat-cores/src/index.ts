@@ -3,6 +3,7 @@ export * from './coreFunc/configCore';
 export * from './coreFunc/driveCore';
 export * from './coreFunc/fileCore';
 export * from './coreFunc/studyCore';
+export { refreshStudySummary } from './coreFunc/studySummary';
 export * from './coreFunc/userCore';
 export * from './coreFunc/dataCore';
 export * from './coreFunc/transformationCore';

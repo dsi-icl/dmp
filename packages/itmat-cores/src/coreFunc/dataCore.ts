@@ -1,4 +1,5 @@
-import { IField, enumDataTypes, ICategoricalOption, IValueVerifier, IGenericResponse, enumConfigType, defaultSettings, IAST, enumConditionOps, enumFileTypes, enumFileCategories, IFieldProperty, IFile, IData, enumASTNodeTypes, IRole, IStudyConfig, enumCoreErrors, IUserWithoutToken, CoreError, enumDataAtomicPermissions, enumDataTransformationOperation, enumCacheStatus, enumCacheType, FileUpload, enumStudyRoles, IDataSetSummary } from '@itmat-broker/itmat-types';
+import { IField, enumDataTypes, ICategoricalOption, IValueVerifier, IGenericResponse, enumConfigType, defaultSettings, IAST, enumConditionOps, enumFileTypes, enumFileCategories, IFieldProperty, IFile, IData, enumASTNodeTypes, IRole, IStudyConfig, enumCoreErrors, IUserWithoutToken, CoreError, enumDataAtomicPermissions, enumDataTransformationOperation, enumCacheStatus, enumCacheType, FileUpload, enumStudyRoles, enumJobStatus, IDataSetSummary } from '@itmat-broker/itmat-types';
+import { DataCounts, invalidateStudySummary, scheduleStudySummary, studySummary, summaryId } from './studySummary';
 import { v4 as uuid } from 'uuid';
 import { DBType } from '../database/database';
 import { FileCore } from './fileCore';
@@ -634,6 +635,8 @@ export class DataCore {
 
         const response: IGenericResponse[] = [];
         let bulk = this.db.collections.data_collection.initializeUnorderedBulkOp();
+        // An unordered bulk can partially succeed even if execute rejects.
+        const flush = async () => bulk.execute().finally(async () => invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id));
         const keysThisMillisecond = new Set<string>();
         let createdTime = Date.now();
         let counter = -1; // index of the data
@@ -824,12 +827,11 @@ export class DataCore {
             });
 
             if (bulk.batches.length > 999) {
-                await bulk.execute();
+                await flush();
                 bulk = this.db.collections.data_collection.initializeUnorderedBulkOp();
             }
         }
-        if (bulk.batches.length !== 0)
-            await bulk.execute();
+        if (bulk.batches.length !== 0) await flush();
         return response;
     }
 
@@ -1333,6 +1335,7 @@ export class DataCore {
             },
             metadata: {}
         });
+        await invalidateStudySummary(this.db.collections.jobs_collection, studyId, requester.id);
         return makeGenericResponse(undefined, undefined, undefined, 'Data deleted.');
     }
 
@@ -1436,17 +1439,7 @@ export class DataCore {
         }
     }
 
-    /**
-     * Get the summary of a study.
-     * Admins can study managers can access this function.
-     *
-     * @param studyId - The id of the study.
-     * @param useCache - Whether to use the cached data.
-     * @param forceUpdate - Whether to force update the cache.
-     *
-     * @return Record<string, any> - The object of Record<string, any>
-     */
-    public async getStudySummary(requester: IUserWithoutToken | undefined, studyId: string, useCache?: boolean, forceUpdate?: boolean) {
+    private async requireSummaryAccess(requester: IUserWithoutToken | undefined, studyId: string) {
         if (!requester) {
             throw new CoreError(
                 enumCoreErrors.NOT_LOGGED_IN,
@@ -1462,90 +1455,45 @@ export class DataCore {
         }
 
         const study = await this.requireStudy(studyId, { currentDataVersion: 1 });
+        return { study, requester };
+    }
 
-        const generatedSummary = async () => {
-            const [
-                deletes,
-                numberOfUnversionedRecords,
-                dataByUploaders,
-                fields,
-                unversionedFields,
-                dataByUsers
-            ] = await Promise.all([
-                this.db.collections.data_collection.aggregate<{ total: number, unversioned: number }>([
-                    { $match: { studyId, value: null } },
-                    {
-                        $group: {
-                            _id: null,
-                            total: { $sum: 1 },
-                            unversioned: {
-                                $sum: { $cond: [{ $eq: [{ $ifNull: ['$dataVersion', null] }, null] }, 1, 0] }
-                            }
-                        }
-                    }
-                ], { allowDiskUse: true }).next(),
-                this.db.collections.data_collection.countDocuments({ studyId, dataVersion: null }, { allowDiskUse: true }),
-                this.db.collections.data_collection.aggregate<{ userId: string, count: number }>([
-                    { $match: { studyId } },
-                    { $group: { _id: '$life.createdUser', count: { $sum: 1 } } },
-                    { $project: { _id: 0, userId: '$_id', count: 1 } }
-                ], { allowDiskUse: true }).toArray(),
-                this.db.collections.field_dictionary_collection.distinct('fieldId', { studyId }),
-                this.db.collections.field_dictionary_collection.distinct('fieldId', { studyId, dataVersion: null }),
-                this.db.collections.log_collection.aggregate<{ userId: string, count: number }>([
-                    {
-                        $match: {
-                            'parameters.studyId': studyId,
-                            'event': { $in: ['GET_DATA_RECORDS', 'GET_STUDY_FIELDS', 'GET_STUDY', 'data.getStudyFields', 'data.getStudyData', 'data.getStudyDataLatest', 'data.getStudyFiles'] }
-                        }
-                    },
-                    {
-                        $group: {
-                            _id: '$requester',
-                            count: { $sum: 1 }
-                        }
-                    },
-                    {
-                        $project: {
-                            _id: 0,
-                            userId: '$_id',
-                            count: 1
-                        }
-                    }
-                ], { allowDiskUse: true }).toArray()
-            ]);
-
-            // Every record belongs to one uploader group, including deletes.
-            const numberOfDataRecords = dataByUploaders.reduce((total, uploader) => total + uploader.count, 0);
-            const numberOfDataDeletes = deletes?.total ?? 0;
-            const numberOfUnversionedDeletes = deletes?.unversioned ?? 0;
-            const numberOfVersionedDeletes = numberOfDataDeletes - numberOfUnversionedDeletes;
-            const numberOfFields = fields.length;
-            const numberOfUnversionedFields = unversionedFields.length;
-
-            const numberOfVersionedRecords = numberOfDataRecords - numberOfUnversionedRecords;
-            const numberOfDataAdds = numberOfDataRecords - numberOfDataDeletes;
-            const numberOfVersionedAdds = numberOfVersionedRecords - numberOfVersionedDeletes;
-            const numberOfUnversionedAdds = numberOfUnversionedRecords - numberOfUnversionedDeletes;
-            const numberOfVersionedFields = numberOfFields - numberOfUnversionedFields;
-            // Return the final result object
-            return {
-                numberOfDataRecords,
-                numberOfDataAdds,
-                numberOfDataDeletes,
-                numberOfVersionedRecords,
-                numberOfVersionedAdds,
-                numberOfVersionedDeletes,
-                numberOfUnversionedRecords,
-                numberOfUnversionedAdds,
-                numberOfUnversionedDeletes,
-                numberOfFields,
-                numberOfVersionedFields,
-                numberOfUnversionedFields,
-                dataByUploaders,
-                dataByUsers
-            };
+    public async getStudyDashboardSummary(user: IUserWithoutToken | undefined, studyId: string) {
+        const { requester } = await this.requireSummaryAccess(user, studyId);
+        const { jobs_collection: jobs } = this.db.collections;
+        const id = summaryId(studyId);
+        let job = await jobs.findOne({ id });
+        if (!job) {
+            await scheduleStudySummary(jobs, studyId, requester.id, true);
+            job = await jobs.findOne({ id });
+        }
+        const counts = job?.metadata['counts'] as DataCounts | undefined;
+        return {
+            status: job?.status ?? enumJobStatus.PENDING,
+            updatedAt: typeof job?.metadata['updatedAt'] === 'number' ? job.metadata['updatedAt'] : null,
+            summary: counts ? await studySummary(this.db.collections, studyId, counts) : null
         };
+    }
+
+    public async refreshStudyDashboardSummary(user: IUserWithoutToken | undefined, studyId: string) {
+        const { requester } = await this.requireSummaryAccess(user, studyId);
+        await scheduleStudySummary(this.db.collections.jobs_collection, studyId, requester.id);
+        return true;
+    }
+
+    /**
+     * Get the summary of a study.
+     * Admins can study managers can access this function.
+     *
+     * @param studyId - The id of the study.
+     * @param useCache - Whether to use the cached data.
+     * @param forceUpdate - Whether to force update the cache.
+     *
+     * @return Record<string, any> - The object of Record<string, any>
+     */
+    public async getStudySummary(user: IUserWithoutToken | undefined, studyId: string, useCache?: boolean, forceUpdate?: boolean) {
+        const { study, requester } = await this.requireSummaryAccess(user, studyId);
+        const generatedSummary = async () => studySummary(this.db.collections, studyId);
 
         if (useCache) {
             const hash = this.utilsCore.computeHash({
