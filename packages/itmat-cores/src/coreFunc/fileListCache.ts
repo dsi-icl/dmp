@@ -37,6 +37,10 @@ export class FileListCache {
     private bytes = 0;
 
     get(key: string) {
+        return this.getEntry(key)?.list;
+    }
+
+    getEntry(key: string) {
         const entry = this.entries.get(key);
         if (!entry) return;
         this.entries.delete(key);
@@ -45,10 +49,11 @@ export class FileListCache {
             return;
         }
         this.entries.set(key, entry);
-        return entry.list;
+        return entry;
     }
 
-    set(key: string, list: FileList) {
+    set(key: string, list: FileList, expires = Date.now() + ttl) {
+        if (expires <= Date.now()) return;
         // Budget both the key and the retained strings, not just the number of queries.
         let bytes = 256 + key.length * 2;
         for (const id of list.ids) bytes += 48 + id.length * 2;
@@ -65,7 +70,7 @@ export class FileListCache {
             this.entries.delete(oldKey);
             this.bytes -= entry.bytes;
         }
-        this.entries.set(key, { list, bytes, expires: Date.now() + ttl });
+        this.entries.set(key, { list, bytes, expires });
         this.bytes += bytes;
     }
 }
