@@ -1,0 +1,736 @@
+import httpProxy from 'http-proxy';
+import { WebSocketServer, WebSocket, RawData} from 'ws';
+import { NextFunction, Request, Response} from 'express';
+import http from 'node:http';
+import * as net from 'net'; // For WebSocket handling (net.Socket)
+import * as url from 'url'; // For handling target URLs
+import qs from 'qs';
+import {LxdManager, InstanceCore, type ProxyInstance} from '@itmat-broker/itmat-cores';
+import { Logger } from '@itmat-broker/itmat-commons';
+
+
+// const textDecoder = new TextDecoder('utf-8');
+
+export const registerContainSocketServer = (server: WebSocketServer, lxdManager: LxdManager) => {
+
+    server.on('connection', (clientSocket, req) => {
+        clientSocket.pause();
+        let containerSocket: WebSocket | undefined;
+        const query = qs.parse(req.url?.split('?')[1] || '');
+        const operationId = query['o']?.toString() || '';
+        const operationSecret = query['s']?.toString() || '';
+        const clientMessageBuffers: Array<[Buffer, boolean]> = [];
+        const containerMessageBuffers: Array<[Buffer, boolean]> = [];
+
+        const flushClientMessageBuffers = () => {
+            if (containerSocket && containerSocket.readyState === WebSocket.OPEN) {
+
+                const curr = clientMessageBuffers[0];
+                if (curr) {
+                    containerSocket.send(curr[0], { binary: curr[1] }, (err) => {
+                        if (err) {
+                            Logger.error('Error sending message to container' + err);
+                        } else {
+                            clientMessageBuffers.shift();
+                            if (clientMessageBuffers.length > 0)
+                                flushClientMessageBuffers();
+                        }
+                    });
+                }
+            }
+        };
+
+        const flushContainerMessageBuffers = () => {
+            if (clientSocket.readyState === WebSocket.OPEN) {
+                const curr = containerMessageBuffers[0];
+                if (curr) {
+                    clientSocket.send(curr[0], { binary: curr[1] }, (err) => {
+                        if (err) {
+                            Logger.error(`Error sending message to client ${JSON.stringify(err)}`);
+                        } else {
+                            containerMessageBuffers.shift();
+                            if (containerMessageBuffers.length > 0)
+                                flushContainerMessageBuffers();
+                        }
+                    });
+                }
+            }
+        };
+        // send test message to client
+        clientSocket.on('open', () => {
+            clientSocket.send('test message');
+        });
+
+        clientSocket.on('message', (message, isBinary) => {
+            const tuple: [Buffer, boolean] = [Buffer.from(message as ArrayBuffer), isBinary];
+            clientMessageBuffers.push(tuple);
+            flushClientMessageBuffers();
+        });
+
+        clientSocket.on('close', (code, reason) => {
+            if (containerSocket?.readyState === WebSocket.OPEN)
+                containerSocket?.close(4110, `The client socket was closed with code ${code}: ${reason.toString()}`);
+        });
+
+        clientSocket.on('error', () => {
+            if (containerSocket?.readyState === WebSocket.OPEN)
+                containerSocket?.close(4115, 'The client socket errored');
+        });
+
+        try {
+            containerSocket = lxdManager.getOperationSocket(operationId, operationSecret);
+
+            containerSocket.pause();
+            containerSocket.on('open', () => {
+                flushClientMessageBuffers();
+            });
+
+            containerSocket.on('message', (message: ArrayBuffer | Uint8Array[], isBinary: boolean) => {
+                const tuple: [Buffer, boolean] = [Buffer.from(message as ArrayBuffer), isBinary];
+                containerMessageBuffers.push(tuple);
+                flushContainerMessageBuffers();
+            });
+
+            containerSocket.on('close', (code, reason) => {
+                flushContainerMessageBuffers();
+                if (clientSocket?.readyState === WebSocket.OPEN)
+                    clientSocket?.close(4010, `The container socket was closed with code${code}: ${reason.toString()}`);
+            });
+
+            containerSocket.on('error', () => {
+                if (clientSocket?.readyState === WebSocket.OPEN)
+                    clientSocket?.close(4015, 'The container socket errored');
+            });
+
+            containerSocket.resume();
+            clientSocket.resume();
+
+        } catch (e) {
+            Logger.error(`Failed to create container WebSocket: ${JSON.stringify(e)}`);
+            if (clientSocket?.readyState === WebSocket.OPEN)
+                clientSocket?.close(4015, 'The container socket failed to open');
+        }
+    });
+    server.on('error', (err) => {
+        Logger.error(`LXD socket broker errored: ${JSON.stringify(err)}`);
+    });
+};
+
+
+
+const jupyterHandshakeHeaders = [
+    'sec-websocket-key', 'sec-websocket-version', 'sec-websocket-protocol', 'sec-websocket-extensions'
+] as const;
+
+export function rejectJupyterUpgrade(socket: net.Socket, status: number) {
+    if (socket.writable && !socket.destroyed) {
+        socket.end('HTTP/1.1 ' + status + ' ' + http.STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    }
+}
+
+export async function proxyJupyterUpgrade(req: http.IncomingMessage, socket: net.Socket, head: Buffer,
+    userId: string | undefined, instanceCore: InstanceCore) {
+    const instanceId = /^\/jupyter\/([^/?]+)(?:\/|\?|$)/.exec(req.url ?? '')?.[1];
+    if (!instanceId || req.method !== 'GET' || req.headers.upgrade?.toLowerCase() !== 'websocket') {
+        return rejectJupyterUpgrade(socket, 400);
+    }
+    const instance = await getOwnedInstance(instanceId, userId, instanceCore);
+    if (!instance) {
+        return rejectJupyterUpgrade(socket, 403);
+    }
+
+    let target: { ip: string; port: number };
+    try {
+        target = await getInstanceTarget(instance, instanceCore, userId);
+    } catch {
+        return rejectJupyterUpgrade(socket, 502);
+    }
+    if (socket.destroyed || socket.readableEnded) return;
+
+    // Forward only handshake headers, not Portal session cookies or authorization.
+    const authority = net.isIPv6(target.ip) ? '[' + target.ip + ']:' + target.port : target.ip + ':' + target.port;
+    const headers: http.OutgoingHttpHeaders = { connection: 'Upgrade', upgrade: 'websocket', origin: 'http://' + authority };
+    for (const name of jupyterHandshakeHeaders) {
+        if (req.headers[name] !== undefined) headers[name] = req.headers[name];
+    }
+
+    const upstream = http.request({ hostname: target.ip, port: target.port, path: req.url, headers, agent: false });
+    const cancel = () => upstream.destroy();
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+        timedOut = true;
+        rejectJupyterUpgrade(socket, 504);
+        cancel();
+    }, 10000);
+    const cleanup = () => {
+        clearTimeout(deadline);
+        socket.off('end', cancel);
+        socket.off('close', cancel);
+    };
+    socket.once('end', cancel);
+    socket.once('close', cancel);
+    upstream.once('error', () => {
+        cleanup();
+        if (!timedOut && !socket.readableEnded) rejectJupyterUpgrade(socket, 502);
+    });
+    upstream.once('response', res => {
+        cleanup();
+        const status = res.statusCode ?? 502;
+        rejectJupyterUpgrade(socket, status >= 400 && status <= 599 ? status : 502);
+        res.destroy();
+    });
+    upstream.once('upgrade', (res, peer, peerHead) => {
+        cleanup();
+        if (socket.destroyed || socket.readableEnded) {
+            peer.destroy();
+            return;
+        }
+        if (res.statusCode !== 101 || res.headers.upgrade?.toLowerCase() !== 'websocket') {
+            peer.destroy();
+            rejectJupyterUpgrade(socket, 502);
+            return;
+        }
+        peer.on('error', () => socket.destroy());
+        peer.once('close', () => socket.destroy());
+        socket.once('close', () => peer.destroy());
+        const reply = ['HTTP/1.1 101 Switching Protocols', 'Connection: Upgrade', 'Upgrade: websocket'];
+        for (const name of ['sec-websocket-accept', 'sec-websocket-protocol', 'sec-websocket-extensions']) {
+            const value = res.headers[name];
+            if (typeof value === 'string') reply.push(name + ': ' + value);
+        }
+        socket.write(reply.join('\r\n') + '\r\n\r\n');
+        if (peerHead.length) socket.write(peerHead);
+        if (head.length) peer.write(head);
+        socket.pipe(peer).pipe(socket);
+    });
+    upstream.end();
+}
+
+
+
+interface ProxyCacheEntry {
+    proxy: httpProxy;
+    ip: string;
+    port: number;
+    lastUsed: number;
+}
+
+// How long a proxy should remain cached without being used (30 minutes)
+const PROXY_CACHE_TTL = 30 * 60 * 1000;
+
+const proxyCache = new Map<string, ProxyCacheEntry>();
+const vncProxyCache = new Map<string, ProxyCacheEntry>();
+
+// Track our cleanup interval ID to prevent duplicate intervals
+let cleanupIntervalId: NodeJS.Timeout | null = null;
+
+/**
+ * Cleanup function for proxy caches
+ * Removes entries that haven't been used for PROXY_CACHE_TTL milliseconds
+ */
+function cleanupProxyCaches() {
+    const now = Date.now();
+
+    // Clean HTTP proxy cache
+    proxyCache.forEach((cacheEntry, instanceId) => {
+        if (now - cacheEntry.lastUsed > PROXY_CACHE_TTL) {
+            Logger.log(`Cleaning up stale proxy cache for instance ${instanceId}`);
+            // Close the proxy to clean up any open connections
+            cacheEntry.proxy.close();
+            proxyCache.delete(instanceId);
+        }
+    });
+
+    // Clean VNC proxy cache
+    vncProxyCache.forEach((cacheEntry, instanceId) => {
+        if (now - cacheEntry.lastUsed > PROXY_CACHE_TTL) {
+            Logger.log(`Cleaning up stale VNC proxy cache for instance ${instanceId}`);
+            cacheEntry.proxy.close();
+            vncProxyCache.delete(instanceId);
+        }
+    });
+}
+
+/**
+ * Initialize the cleanup interval if it hasn't been initialized yet.
+ * This function is idempotent and can be called multiple times safely.
+ */
+export function initializeProxyCacheCleanup() {
+    if (!cleanupIntervalId) {
+        cleanupIntervalId = setInterval(cleanupProxyCaches, 30 * 60 * 1000);
+        Logger.log('Proxy cache cleanup interval initialized');
+
+        // Make sure we clear the interval when the process exits
+        process.once('SIGTERM', stopProxyCacheCleanup);
+        process.once('SIGINT', stopProxyCacheCleanup);
+    }
+}
+
+/**
+ * Stop the cleanup interval explicitly if needed
+ */
+export function stopProxyCacheCleanup() {
+    if (cleanupIntervalId) {
+        clearInterval(cleanupIntervalId);
+        cleanupIntervalId = null;
+        Logger.log('Proxy cache cleanup interval stopped');
+
+        // Close all active proxies
+        proxyCache.forEach((entry, instanceId) => {
+            entry.proxy.close();
+            Logger.log(`Closed Jupyter proxy for ${instanceId} on shutdown`);
+        });
+
+        vncProxyCache.forEach((entry, instanceId) => {
+            entry.proxy.close();
+            Logger.log(`Closed VNC proxy for ${instanceId} on shutdown`);
+        });
+    }
+}
+
+// Verify if the user has access to the specified instance
+async function getOwnedInstance(instance_id: string, user_id: string | undefined, instanceCore: InstanceCore) {
+    if (!user_id) {
+        return null;
+    }
+
+    try {
+        const instance = await instanceCore.getProxyInstance(instance_id);
+        if (!instance) return null;
+
+        // Verify that the requesting user owns this instance
+        if (instance.userId !== user_id) {
+            Logger.warn(`User ${user_id} attempted to access instance ${instance_id} owned by ${instance.userId}`);
+            return null;
+        }
+
+        return instance;
+    } catch (error) {
+        Logger.error(`Error verifying instance ownership: ${error instanceof Error ? error.message : String(error)}`);
+        return null;
+    }
+}
+
+const getInstanceTarget = async (instance: ProxyInstance | null, instanceCore: InstanceCore, user_id?: string) => {
+    if (!instance) {
+        throw new Error('Failed to retrieve instance');
+    }
+
+    // If we have both hostIp and hostMapPort, use those directly
+    if (instance.lxdState?.hostIp && instance.hostMapPort) {
+
+        return {
+            ip: instance.lxdState.hostIp,
+            port: instance.hostMapPort
+        };
+    }
+
+
+
+    // Fall back to the previous approach if no host IP or mapped port is available
+    const containerIP = await instanceCore.getContainerIP(instance, user_id);
+    if (!containerIP || !containerIP.ip) {
+        throw new Error('Failed to retrieve container IP');
+    }
+
+    return {
+        ip: containerIP.ip,
+        port: containerIP.port || 8888
+    };
+};
+
+// Middleware to handle HTTP and WebSocket proxying for Jupyter instances
+export const jupyterProxyMiddleware = async (req: Request & { user?: { id: string } }, res: Response, next: NextFunction, instanceCore: InstanceCore) => {
+
+    const instance_id = req.params['instance_id'];
+
+    if (typeof instance_id !== 'string' || !instance_id) {
+        if (!res.headersSent) {
+            res.writeHead(404, { 'Content-Type': 'text/plain' });
+            res.end('Instance not found');
+        }
+        return;
+    }
+
+    // Verify instance ownership
+    const instance = await getOwnedInstance(instance_id, req.user?.id, instanceCore);
+    if (!instance) {
+        if (!res.headersSent) {
+            res.writeHead(403, { 'Content-Type': 'text/plain' });
+            res.end('Access denied');
+        }
+        return;
+    }
+
+    try {
+        // Retrieve the instance-specific target if not already cached
+        let entry = proxyCache.get(instance_id);
+        if (!entry) {
+            const { ip, port } = await getInstanceTarget(instance, instanceCore, req.user?.id);
+            if (!ip) {
+                throw new Error(`Could not determine IP for instance ${instance_id}`);
+            }
+
+            const target = `http://${ip}:${port}`;
+            Logger.log(`Creating new proxy for instance ${instance_id} to ${target}`);
+
+            // Create proxy instance
+            const proxy = httpProxy.createProxyServer({
+                target,
+                xfwd: true,
+                autoRewrite: true,
+                changeOrigin: true
+            });
+
+            // Add event listeners (same as before)
+            proxy.on('proxyReq', (proxyReq: http.ClientRequest, req: http.IncomingMessage & { body?: unknown }) => {
+                if (req.headers.upgrade && req.headers.upgrade.toLowerCase() === 'websocket') {
+                    return;
+                }
+
+                const instancePrefix = `/jupyter/${instance_id}`;
+                proxyReq.path = (req.url || '').startsWith(instancePrefix)
+                    ? (req.url || '')
+                    : `${instancePrefix}${req.url || ''}`;
+
+                // Set the request headers
+                proxyReq.setHeader('Host', `${ip}:${port}`);
+                proxyReq.setHeader('Origin', `http://${ip}:${port}`);
+
+                if (req.body && Object.keys(req.body).length) {
+                    const contentType = proxyReq.getHeader('Content-Type');
+
+                    const writeBody = (bodyData: string) => {
+                        proxyReq.setHeader('Content-Length', Buffer.byteLength(bodyData));
+                        proxyReq.write(bodyData);
+                        proxyReq.end();
+                    };
+
+                    if (contentType === 'application/json') {
+                        writeBody(JSON.stringify(req.body));
+                    } else if (contentType === 'application/x-www-form-urlencoded') {
+                        writeBody(qs.stringify(req.body));
+                    }
+                }
+            });
+
+            proxy.on('error', (err: Error, req: http.IncomingMessage, res: http.ServerResponse | net.Socket, target?: string | url.UrlObject) => {
+                Logger.error(`Proxy error for target ${JSON.stringify(target)}: error ${err.message}`);
+
+                if (res instanceof http.ServerResponse && !res.headersSent) {
+                    res.writeHead(500, { 'Content-Type': 'text/plain' });
+                    res.end('Proxy Error');
+                } else if (res instanceof net.Socket) {
+                    res.end('Proxy Error');
+                }
+            });
+
+            entry = { proxy, ip, port, lastUsed: Date.now() };
+            proxyCache.set(instance_id, entry);
+            initializeProxyCacheCleanup();
+        } else {
+            entry.lastUsed = Date.now();
+        }
+
+        entry.proxy.web(req, res);
+        return; // Add explicit return for consistency with vncProxyMiddleware
+    } catch (error) {
+        Logger.error(`Jupyter proxy error: ${JSON.stringify(error)}`);
+        if (!res.headersSent) {
+            res.status(500).send('Proxy setup error occurred. Please contact an administrator.');
+        }
+        next(error); // Consider if you want to call next with the error or just return
+    }
+
+};
+
+
+export const vncProxyMiddleware = async (
+    req: Request & { user?: { id: string } },
+    res: Response,
+    next: NextFunction,
+    instanceCore: InstanceCore
+) => {
+    const instance_id = req.params['instance_id'];
+
+    if (typeof instance_id !== 'string' || !instance_id) {
+        if (!res.headersSent) {
+            res.writeHead(404, { 'Content-Type': 'text/plain' });
+            res.end('Instance not found');
+        }
+        return;
+    }
+
+    // Verify instance ownership
+    const instance = await getOwnedInstance(instance_id, req.user?.id, instanceCore);
+    if (!instance) {
+        if (!res.headersSent) {
+            res.writeHead(403, { 'Content-Type': 'text/plain' });
+            res.end('Access denied: You do not have permission to access this instance');
+        }
+        return;
+    }
+
+    try {
+        // Get or create proxy instance
+        let entry = vncProxyCache.get(instance_id);
+        if (!entry) {
+            const { ip, port } = await getInstanceTarget(instance, instanceCore, req.user?.id);
+            if (!ip) {
+                throw new Error(`Could not determine IP for instance ${instance_id}`);
+            }
+
+            const target = `http://${ip}:${port}`;
+            Logger.log(`Creating new VNC proxy for instance ${instance_id} to ${target}`);
+
+            const proxy = httpProxy.createProxyServer({
+                target: target,
+                xfwd: true,
+                autoRewrite: true,
+                changeOrigin: true,
+                secure: false
+            });
+
+            // Add event listeners (same as before)
+            proxy.on('proxyReq', (proxyReq: http.ClientRequest, req: http.IncomingMessage & { body?: unknown }) => {
+                const originalUrl = req.url || '';
+                const instancePrefix = `/matlab/${instance_id}`;
+
+                // If `originalUrl` is missing that prefix, add it
+                if (!originalUrl.startsWith(instancePrefix)) {
+                    proxyReq.path = `${instancePrefix}${originalUrl}`;
+                } else {
+                    proxyReq.path = originalUrl;
+                }
+
+                // Set the request headers
+                proxyReq.setHeader('Host', `${ip}:${port}`);
+                proxyReq.setHeader('Origin', `http://${ip}:${port}`);
+
+                if (req.body && Object.keys(req.body).length) {
+                    const contentType = proxyReq.getHeader('Content-Type');
+
+                    const writeBody = (bodyData: string) => {
+                        proxyReq.setHeader('Content-Length', Buffer.byteLength(bodyData));
+                        proxyReq.write(bodyData);
+                        proxyReq.end();
+                    };
+
+                    if (contentType === 'application/json') {
+                        writeBody(JSON.stringify(req.body));
+                    } else if (contentType === 'application/x-www-form-urlencoded') {
+                        writeBody(qs.stringify(req.body));
+                    }
+                }
+            });
+
+            proxy.on('error', (err: Error) => {
+                Logger.error(`VNC Proxy error: ${err.message}`);
+                if (!res.headersSent) {
+                    res.status(502).send('VNC Proxy Error');
+                }
+            });
+
+            entry = { proxy, ip, port, lastUsed: Date.now() };
+            vncProxyCache.set(instance_id, entry);
+            initializeProxyCacheCleanup();
+        } else {
+            entry.lastUsed = Date.now();
+        }
+
+        entry.proxy.web(req, res);
+        return;
+    } catch (error) {
+        Logger.error(`VNC proxy error: ${error}`);
+        if (!res.headersSent) {
+            res.status(500).send('Proxy setup error occurred. Please contact an administrator.');
+        }
+        next(error);
+        return;
+    }
+};
+
+/**
+ * Function to explicitly clear caches when instances are terminated
+ */
+export function clearProxyCacheForInstance(instanceId: string): void {
+    const jupyter = proxyCache.get(instanceId);
+    if (jupyter) {
+        jupyter.proxy.close();
+        proxyCache.delete(instanceId);
+        Logger.log(`Explicitly cleared Jupyter proxy cache for instance ${instanceId}`);
+    }
+
+    const vnc = vncProxyCache.get(instanceId);
+    if (vnc) {
+        vnc.proxy.close();
+        vncProxyCache.delete(instanceId);
+        Logger.log(`Explicitly cleared VNC proxy cache for instance ${instanceId}`);
+    }
+}
+
+// WebSocket handler for VNC
+export const registerVNCSocketServer = (server: WebSocketServer, instanceCore: InstanceCore) => {
+    server.on('connection', (clientSocket, req) => {
+        const handleConnection = async () => {
+            clientSocket.pause();
+            clientSocket.binaryType = 'arraybuffer';
+
+            // Extract subprotocol from the client's WebSocket request
+            const clientSubprotocol = req.headers['sec-websocket-protocol'] || '';
+
+
+            let containerSocket: WebSocket | undefined;
+
+            if (!req.url?.startsWith('/matlab')) {
+                Logger.log(`error request ${req.url}`);
+                clientSocket.close(4004, 'Invalid VNC path');
+                return;
+            }
+
+            const instance_id = req.url.split('/')[2];
+            if (!instance_id) {
+                clientSocket.close(4004, 'Missing instance ID');
+                return;
+            }
+
+            const clientMessageBuffers: Array<[RawData, boolean]> = [];
+            const containerMessageBuffers: Array<[RawData, boolean]> = [];
+
+
+            let ip = ''; // Initialize with a default value
+            let port = 0; // Initialize with a default value
+            try {
+                const instance = await instanceCore.getProxyInstance(instance_id);
+                const result = await getInstanceTarget(instance, instanceCore);
+
+                // ip = 'localhost';
+                ({ ip, port } = result);
+            } catch (error) {
+                Logger.error(`Failed to retrieve container IP: ${JSON.stringify(error)}`);
+                clientSocket.close(4013, 'Failed to get container IP');
+                return;
+            }
+
+            // const targetUrl = `ws://${ip}:8888`;
+            // also need to combine the path of the original request
+            const targetUrl = `ws://${ip}:${port}${req.url}`;
+
+            const flushClientMessageBuffers = () => {
+                if (containerSocket?.readyState === WebSocket.OPEN && clientMessageBuffers.length > 0) {
+                    const buffer = clientMessageBuffers.shift();
+                    if (buffer) {
+                        const [message, isBinary] = buffer;
+                        containerSocket.send(message, { binary: isBinary }, (err) => {
+                            if (err) console.error('Error sending to container:', err);
+                        });
+                        if (clientMessageBuffers.length > 0) flushClientMessageBuffers();
+                    }
+                }
+            };
+
+            const flushContainerMessageBuffers = () => {
+                if (clientSocket.readyState === WebSocket.OPEN && containerMessageBuffers.length > 0) {
+                    const buffer = containerMessageBuffers.shift();
+                    if (buffer) {
+                        const [message, isBinary] = buffer;
+                        clientSocket.send(message, { binary: isBinary }, (err) => {
+                            if (err) console.error('Error sending to client:', err);
+                        });
+                        if (containerMessageBuffers.length > 0) flushContainerMessageBuffers();
+                    }
+                }
+            };
+
+            try {
+
+
+                // Determine the protocol for the Origin header
+                const originProtocol = req.headers['x-forwarded-proto'] === 'https' ? 'wss' : 'ws';
+
+                // Create WebSocket connection to the backend (container)
+                const headers = {
+                    'Sec-WebSocket-Protocol': clientSubprotocol,  // Pass client's subprotocol if provided
+                    'Sec-WebSocket-Key': req.headers['sec-websocket-key'],
+                    'Sec-WebSocket-Version': req.headers['sec-websocket-version'],
+                    'Sec-WebSocket-Extensions': req.headers['sec-websocket-extensions'],
+                    'pragma': req.headers['pragma'],
+                    'cache-control': req.headers['cache-control'],
+                    'upgrade': req.headers['upgrade'],
+                    'connection': req.headers['connection'],
+                    'Accept-Encoding': req.headers['accept-encoding'],
+                    'Accept-Language': req.headers['accept-language'],
+                    'User-Agent': req.headers['user-agent'],
+                    'Host': `${ip}:${port}`, // Set the Host header
+                    'Origin': `${originProtocol}://${ip}:${port}` // Set the Origin header
+                };
+
+
+                // containerSocket = new WebSocket(targetUrl, { headers });
+                containerSocket = new WebSocket(targetUrl,
+                    clientSubprotocol ? [clientSubprotocol] : [],
+                    { headers });
+
+                containerSocket.binaryType = 'arraybuffer';
+                containerSocket.pause();
+
+                containerSocket.setMaxListeners(20);
+                clientSocket.setMaxListeners(20);
+
+                clientSocket.on('message', (message, isBinary) => {
+                    clientMessageBuffers.push([message, isBinary]);
+                    flushClientMessageBuffers();
+                });
+
+                containerSocket.on('message', (message, isBinary) => {
+                    containerMessageBuffers.push([message, isBinary]);
+                    flushContainerMessageBuffers();
+                });
+
+                clientSocket.on('close', (code, reason) => {
+                    console.log('VNC client closed:', code, reason.toString());
+                    if (containerSocket?.readyState === WebSocket.OPEN) {
+                        containerSocket.close(4001, `Client closed: ${code}`);
+                    }
+                });
+
+                containerSocket.on('close', (code, reason) => {
+                    flushContainerMessageBuffers();
+                    if (clientSocket?.readyState === WebSocket.OPEN) {
+                        clientSocket.close(4010, `Container closed: ${code}: ${reason}`);
+                    }
+                });
+
+                containerSocket.on('error', (error) => {
+                    Logger.error(`VNC container error: ${JSON.stringify(error, null, 2)}`);
+                    clientSocket.close(4011, 'Container error');
+                });
+
+                clientSocket.on('error', (error) => {
+                    Logger.error(`VNC client error: ${JSON.stringify(error, null, 2)}`);
+                    containerSocket?.close(4012, 'Client error');
+                });
+
+                containerSocket.on('open', () => {
+                    flushClientMessageBuffers();
+                    containerSocket?.resume();
+                    clientSocket.resume();
+                });
+
+            } catch (error) {
+                Logger.error(`VNC connection error: ${error}`);
+                clientSocket.close(4015, 'Failed to establish connection');
+                containerSocket?.close(4015, 'Failed to establish connection');
+            }
+        };
+
+        handleConnection().catch((error) => {
+            Logger.error(`Error handling VNC connection: ${JSON.stringify(error)}`);
+            clientSocket.close(4013, 'Connection error');
+        });
+    });
+
+    server.on('error', (err) => {
+        Logger.error(`VNC socket broker error: ${JSON.stringify(err)}`);
+    });
+};

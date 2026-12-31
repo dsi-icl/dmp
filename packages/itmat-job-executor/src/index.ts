@@ -6,7 +6,7 @@ import ITMATJobExecutorRunner from './jobExecutorRunner';
 import config from './utils/configManager';
 
 let interfaceRunner = new ITMATJobExecutorRunner(config);
-let interfaceSockets: Socket[] = [];
+const interfaceSockets = new Set<Socket>();
 let interfaceServer: http.Server;
 let interfaceRouter: Express;
 
@@ -19,7 +19,8 @@ function serverStart() {
             console.info(`Listening at http://localhost:${config.server.port}/`);
         })
             .on('connection', (socket) => {
-                interfaceSockets.push(socket);
+                interfaceSockets.add(socket);
+                socket.once('close', () => interfaceSockets.delete(socket));
             })
             .on('error', (error) => {
                 if (error) {
@@ -41,17 +42,17 @@ function serverSpinning() {
 
     if (interfaceRouter !== undefined) {
         console.info('Renewing executor server ...');
-        interfaceRunner = new ITMATJobExecutorRunner(config);
-        console.info(`Destroying ${interfaceSockets.length} sockets ...`);
+        console.info(`Destroying ${interfaceSockets.size} sockets ...`);
         interfaceSockets.forEach((socket) => {
             socket.destroy();
         });
-        interfaceSockets = [];
+        interfaceSockets.clear();
         interfaceServer.close(() => {
             console.info(`Shuting down executor server ${process.pid} ...`);
-            interfaceRouter?.on('close', () => {
+            interfaceRunner.stop().then(() => {
+                interfaceRunner = new ITMATJobExecutorRunner(config);
                 serverStart();
-            }) || serverStart();
+            }).catch(error => console.error('Failed to stop the previous executor.', error));
         });
     } else {
         serverStart();
@@ -60,6 +61,7 @@ function serverSpinning() {
 
 serverSpinning();
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 declare const module: any;
 if (module.hot) {
     module.hot.accept('./index', serverSpinning);

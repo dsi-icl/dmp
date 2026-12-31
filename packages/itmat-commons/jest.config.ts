@@ -8,16 +8,11 @@ const { exclude: _, ...swcJestConfig } = JSON.parse(
 );
 export default {
     displayName: 'itmat-commons',
-    preset: '../../jest.preset.js',
+    preset: '../../jest.preset.cjs',
     transform: {
         '^.+\\.[tj]s$': ['@swc/jest', swcJestConfig],
     },
     moduleFileExtensions: ['ts', 'js', 'html'],
     coverageDirectory: '../../coverage/packages/itmat-commons',
     testEnvironment: "<rootDir>/../../test/fixtures/_minioJestEnv",
-    transformIgnorePatterns: [
-        "node_modules",
-        "\\.pnp\\.[^\\\/]+$",
-        "test[\\/]fixtures[\\/]_minio"
-    ]
 };

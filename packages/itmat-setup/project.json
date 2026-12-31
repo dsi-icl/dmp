@@ -3,6 +3,7 @@
     "$schema": "../../node_modules/nx/schemas/project-schema.json",
     "sourceRoot": "packages/itmat-setup/src",
     "projectType": "library",
+    "tags": [],
     "targets": {
         "build": {
             "executor": "@nx/js:tsc",
@@ -20,19 +21,10 @@
             }
         },
         "lint": {
-            "executor": "@nx/eslint:lint",
-            "outputs": [
-                "{options.outputFile}"
-            ]
+            "executor": "nx:run-commands"
         },
         "test": {
-            "executor": "@nx/jest:jest",
-            "outputs": [
-                "{workspaceRoot}/coverage/packages/itmat-setup"
-            ],
-            "options": {
-                "jestConfig": "packages/itmat-setup/jest.config.ts"
-            }
+            "executor": "nx:run-commands"
         },
         "setup": {
             "dependsOn": [
@@ -45,6 +37,5 @@
                 "command": "node dist/packages/itmat-setup/src/runSetup.js"
             }
         }
-    },
-    "tags": []
+    }
 }

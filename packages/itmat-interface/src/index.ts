@@ -1,21 +1,19 @@
 // eslint:disable: no-console
-import { Express } from 'express';
 import { Socket } from 'net';
 import http from 'http';
 import ITMATInterfaceRunner from './interfaceRunner';
 import config from './utils/configManager';
 import { db } from './database/database';
-import { IUser, userTypes } from '@itmat-broker/itmat-types';
+import { IUser, enumUserTypes } from '@itmat-broker/itmat-types';
 import { mailer } from './emailer/emailer';
 
 let interfaceRunner = new ITMATInterfaceRunner(config);
-let interfaceSockets: Socket[] = [];
+const interfaceSockets = new Set<Socket>();
 let interfaceServer: http.Server;
-let interfaceRouter: Express;
 
 function serverStart() {
     console.info(`Starting api server ${process.pid} ...`);
-    interfaceRunner.start().then(async (itmatRouter) => {
+    interfaceRunner.start().then((itmatRouter) => {
 
         interfaceServer = itmatRouter.getServer();
         interfaceServer.timeout = 0;
@@ -24,13 +22,15 @@ function serverStart() {
         interfaceServer.keepAliveTimeout = 1000 * 60 * 60 * 24 * 5;
         interfaceServer.listen(config.server.port, () => {
             console.info(`Listening at http://localhost:${config.server.port}/`);
+            scheduleExpirationChecks(interfaceServer);
         })
             .on('connection', (socket) => {
                 socket.setKeepAlive(true);
                 socket.setNoDelay(true);
                 socket.setTimeout(0);
-                (socket as any).timeout = 0;
-                interfaceSockets.push(socket);
+                (socket as unknown as Record<string, unknown>)['timeout'] = 0;
+                interfaceSockets.add(socket);
+                socket.once('close', () => interfaceSockets.delete(socket));
             })
             .on('error', (error) => {
                 if (error) {
@@ -39,12 +39,9 @@ function serverStart() {
                 }
             });
 
-        // notice users of expiration
-        await emailNotification();
-
-        const interfaceRouterProxy = itmatRouter.getProxy();
-        if (interfaceRouterProxy?.upgrade)
-            interfaceServer.on('upgrade', interfaceRouterProxy?.upgrade);
+        // const interfaceRouterProxy = itmatRouter.getProxy();
+        // if (interfaceRouterProxy?.upgrade)
+        //     interfaceServer.on('upgrade', interfaceRouterProxy?.upgrade);
 
     }).catch((error) => {
         console.error('An error occurred while starting the ITMAT core.', error);
@@ -57,19 +54,17 @@ function serverStart() {
 
 function serverSpinning() {
 
-    if (interfaceRouter !== undefined) {
+    if (interfaceServer !== undefined) {
         console.info('Renewing api server ...');
         interfaceRunner = new ITMATInterfaceRunner(config);
-        console.info(`Destroying ${interfaceSockets.length} sockets ...`);
+        console.info(`Destroying ${interfaceSockets.size} sockets ...`);
         interfaceSockets.forEach((socket) => {
             socket.destroy();
         });
-        interfaceSockets = [];
+        interfaceSockets.clear();
         interfaceServer.close(() => {
             console.info(`Shuting down api server ${process.pid} ...`);
-            interfaceRouter?.on('close', () => {
-                serverStart();
-            }) || serverStart();
+            serverStart();
         });
     } else {
         serverStart();
@@ -78,6 +73,7 @@ function serverSpinning() {
 
 serverSpinning();
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 declare const module: any;
 if (module.hot) {
     module.hot.accept('./index', serverSpinning);
@@ -86,22 +82,32 @@ if (module.hot) {
     module.hot.accept('./interfaceRunner.ts', serverSpinning);
 }
 
+function scheduleExpirationChecks(server: http.Server) {
+    let timer: NodeJS.Timeout | undefined;
+    server.once('close', () => clearTimeout(timer));
+    const check = async () => {
+        try {
+            await emailNotification();
+        } catch {
+            console.error('Failed to send account expiration notifications. Will retry in 24 hours.');
+        }
+        if (server.listening) timer = setTimeout(() => void check(), 24 * 60 * 60 * 1000);
+    };
+    void check();
+}
+
 async function emailNotification() {
     const now = Date.now().valueOf();
     const threshold = now + 7 * 24 * 60 * 60 * 1000;
-    // update info if not set before
-    await db.collections!.users_collection.updateMany({ deleted: null, emailNotificationsStatus: null }, {
-        $set: { emailNotificationsStatus: { expiringNotification: false } }
-    });
-    const users = await db.collections!.users_collection.find<IUser>({
+    const users = await db.collections.users_collection.find<IUser>({
         'expiredAt': {
             $lte: threshold,
             $gt: now
         },
-        'type': { $ne: userTypes.ADMIN },
+        'type': { $ne: enumUserTypes.ADMIN },
         'emailNotificationsActivated': true,
         'emailNotificationsStatus.expiringNotification': false,
-        'deleted': null
+        'life.deletedTime': null
     }).toArray();
     for (const user of users) {
         await mailer.sendMail({
@@ -123,9 +129,8 @@ async function emailNotification() {
                 </p>
             `
         });
-        await db.collections!.users_collection.findOneAndUpdate({ id: user.id }, {
+        await db.collections.users_collection.findOneAndUpdate({ id: user.id }, {
             $set: { emailNotificationsStatus: { expiringNotification: true } }
         });
     }
-    setInterval(emailNotification, 24 * 60 * 60 * 1000);
 }

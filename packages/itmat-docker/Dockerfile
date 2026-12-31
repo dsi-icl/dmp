@@ -2,13 +2,14 @@ FROM node:20-alpine
 
 LABEL author="Florian Guitton" email="f.guitton@imperial.ac.uk"
 
-RUN npm install -g npm
 RUN mkdir -p /itmat-base
 
 WORKDIR /itmat-base
 
 COPY ./packages/itmat-docker/package.json ./
 COPY ./packages/itmat-docker/.npmrc ./
+COPY ./packages/itmat-docker/minio-decoder ./minio-decoder
+COPY ./packages/itmat-docker/minio-jsonl ./minio-jsonl
 
 RUN npm install --omit=dev --legacy-peer-deps
 RUN mkdir ./config
