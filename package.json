@@ -163,7 +163,7 @@
         "react-router-dom": "7.18.7",
         "react-spinners": "0.15.0",
         "regenerator-runtime": "0.14.1",
-        "sanitize-filename": "1.6.3",
+        "sanitize-filename": "1.6.5",
         "stream-browserify": "3.0.0",
         "stream-http": "3.2.0",
         "tmp": "0.2.7",
