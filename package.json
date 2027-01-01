@@ -80,7 +80,7 @@
         "eslint-plugin-jsx-a11y": "6.10.2",
         "eslint-plugin-react": "7.37.5",
         "eslint-plugin-react-hooks": "7.1.1",
-        "get-port": "7.1.0",
+        "get-port": "7.2.0",
         "git-rev-sync": "3.0.2",
         "husky": "^9.1.7",
         "jest": "^30.5.2",
